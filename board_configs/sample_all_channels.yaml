@@ -1,0 +1,93 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Reference config: one example of every supported LSTP channel type.
+# Illustrates YAML schema only — not tied to a specific MCU/board.
+---
+schema_version: 1
+channels:
+  0:
+    type: management
+    enabled: true
+    name: LSTP_DEVICE
+    lock_state: nonvolatile
+    config:
+      lstp_version: 1
+      num_channels: 6
+  1:
+    type: spi
+    enabled: true
+    name: SPI
+    config:
+      num_devices: 2
+      clock_speed_hz: 24000000
+      output_drive_strength_ma: 0
+      slew_rate: 0
+      input_debounce_us: 0
+      glitch_filter_width_ns: 0
+  2:
+    type: gpio
+    enabled: true
+    name: GPIO
+    config:
+      ngpio: 2
+      pins:
+        0:
+          name: GPIO0
+          direction: input
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: true
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+          led_support: not_led
+        1:
+          name: GPIO1
+          direction: input
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: true
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+          led_support: not_led
+  3:
+    type: i2c
+    enabled: true
+    name: I2C
+    config:
+      speed: 400k
+      output_drive_strength_ma: 0
+      slew_rate: 0
+      input_debounce_us: 0
+      glitch_filter_width_ns: 0
+      bus_low_timeout_ms: 0
+      bus_arbitration_retries: 0
+  4:
+    type: uart
+    enabled: true
+    name: UART
+    config:
+      baud_rate: 115200
+      data_bits: 8
+      stop_bits: 1
+      parity: none
+      flow_control: none
+      output_drive_strength_ma: 0
+      slew_rate: 0
+      input_debounce_us: 0
+      glitch_filter_width_ns: 0
+  5:
+    type: ipmi
+    enabled: true
+    name: IPMI
+    config: {}
+  6:
+    type: mmio
+    enabled: true
+    name: MMIO
+    config: {}

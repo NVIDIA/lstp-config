@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Compiled binaries, objects, and vendored dependencies
+/build/
+
+# Device configuration dumps written in the repository root
+/*.yaml
