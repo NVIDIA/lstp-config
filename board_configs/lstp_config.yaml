@@ -1,0 +1,86 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# YAML schema stub: field reference for every supported channel type.
+# Not write-ready — copy fields into a board-specific file under sample_config/.
+# See sample_all_channels.yaml for a populated example.
+# Top-level shape: sample_config/lstp_config.yaml
+---
+schema_version: 1
+channels:
+  0:
+    type: management
+    enabled: <bool>
+    name: <string>              # max 16 chars
+    lock_state: nonvolatile     # nonvolatile | locked | volatile 
+    config:
+      lstp_version: <uint8>
+      num_channels: <uint8>     # data channels only (excludes management)
+  1:
+    type: spi
+    enabled: <bool>
+    name: <string>
+    config:
+      # num_devices: <1..2>
+      # clock_speed_hz: <uint32, nonzero>
+      # output_drive_strength_ma: <uint16>
+      # slew_rate: <uint16>
+      # input_debounce_us: <uint16>
+      # glitch_filter_width_ns: <uint16>
+  2:
+    type: gpio
+    enabled: <bool>
+    name: <string>
+    config:
+      # ngpio: <1..255>
+      pins:
+        0:
+          # name: <string, non-empty, max 32 chars>
+          # direction: <input|output>
+          # default_output: <low|high|z>
+          # output_drive: <push_pull|open_drain|open_source>
+          # output_persist_state: <bool>
+          # bias: <none|pull_up|pull_down>
+          # bias_pull_strength_ohm: <0..1048560, multiple of 16>
+          # output_drive_strength_ma: <uint16>
+          # slew_rate: <uint16>          # wire units: 0.1 ns steps
+          # input_debounce_us: <uint16>
+          # led_support: <not_led|hold|interpolate>
+        # 1:
+        #   ...
+  3:
+    type: i2c
+    enabled: <bool>
+    name: <string>
+    config:
+      # speed: <100k|400k|1m|3p4m>
+      # output_drive_strength_ma: <uint16>
+      # slew_rate: <uint16>
+      # input_debounce_us: <uint16>
+      # glitch_filter_width_ns: <uint16>
+      # bus_low_timeout_ms: <0..255>
+      # bus_arbitration_retries: <0..255>
+  4:
+    type: uart
+    enabled: <bool>
+    name: <string>
+    config:
+      # baud_rate: <uint32, nonzero>
+      # data_bits: <5..8>
+      # stop_bits: <1|2>
+      # parity: <none|odd|even|mark|space>
+      # flow_control: <none|xon_xoff|rts_cts|dtr_dsr>
+      # output_drive_strength_ma: <uint16>
+      # slew_rate: <uint16>
+      # input_debounce_us: <uint16>
+      # glitch_filter_width_ns: <uint16>
+  5:
+    type: ipmi
+    enabled: <bool>
+    name: <string>
+    config: {}                  # no config fields
+  6:
+    type: mmio
+    enabled: <bool>
+    name: <string>
+    config: {}                  # no config fields

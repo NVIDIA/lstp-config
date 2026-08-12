@@ -1,0 +1,179 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Management + 1 GPIO channel (12 pins) + 1 UART channel
+---
+schema_version: 1
+channels:
+  0:
+    type: management
+    enabled: true
+    name: LSTP_DEVICE
+    lock_state: nonvolatile
+    config:
+      lstp_version: 1
+      num_channels: 2
+  1:
+    type: gpio
+    enabled: true
+    name: GPIO
+    config:
+      ngpio: 12
+      pins:
+        0:
+          name: GPIO0
+          direction: input
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: true
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+          led_support: not_led
+        1:
+          name: GPIO1
+          direction: input
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: true
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+          led_support: not_led
+        2:
+          name: GPIO2
+          direction: input
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: true
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+          led_support: not_led
+        3:
+          name: GPIO3
+          direction: input
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: true
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+          led_support: not_led
+        4:
+          name: GPIO4
+          direction: input
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: true
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+          led_support: not_led
+        5:
+          name: GPIO5
+          direction: input
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: true
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+          led_support: not_led
+        6:
+          name: GPIO6
+          direction: input
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: true
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+          led_support: not_led
+        7:
+          name: GPIO7
+          direction: input
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: true
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+          led_support: not_led
+        8:
+          name: GPIO8
+          direction: input
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: true
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+          led_support: not_led
+        9:
+          name: GPIO9
+          direction: input
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: true
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+          led_support: not_led
+        10:
+          name: GPIO10
+          direction: input
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: true
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+          led_support: not_led
+        11:
+          name: GPIO11
+          direction: input
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: true
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+          led_support: not_led
+  2:
+    type: uart
+    enabled: true
+    name: UART
+    config:
+      baud_rate: 115200
+      data_bits: 8
+      stop_bits: 1
+      parity: none
+      flow_control: none
+      output_drive_strength_ma: 0
+      slew_rate: 0
+      input_debounce_us: 0
+      glitch_filter_width_ns: 0
