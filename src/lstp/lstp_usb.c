@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 /* Enable verbose logging (-d). Not thread-safe; set once at startup. */
@@ -451,10 +452,23 @@ static libusb_device_handle *open_matching_device(libusb_context *libctx, uint16
 
 static void drain_bulk_in(struct lstp_usb_ctx *ctx);
 
-/* Read bulk IN until one complete LSTP packet is assembled. */
+/* Monotonic milliseconds for deadlines. */
 
-static int lstp_usb_recv_packet(struct lstp_usb_ctx *ctx, uint8_t *rx, size_t rx_cap,
-				size_t *pkt_len)
+static uint64_t monotonic_cntr_ms_gettime(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+/*
+ * Read bulk IN until one complete LSTP packet of any type is assembled.
+ * Returns -ETIMEDOUT once deadline (monotonic_cntr_ms_gettime) passes.
+ */
+
+static int lstp_usb_recv_one_packet(struct lstp_usb_ctx *ctx, uint8_t *rx, size_t rx_cap,
+				    size_t *pkt_len, uint64_t deadline)
 {
 	struct lstp_header *hdr;
 	size_t received = 0;
@@ -463,13 +477,18 @@ static int lstp_usb_recv_packet(struct lstp_usb_ctx *ctx, uint8_t *rx, size_t rx
 	int ret;
 
 	for (;;) {
+		uint64_t now = monotonic_cntr_ms_gettime();
+
 		if (received >= rx_cap)
 			return -EMSGSIZE;
+		if (now >= deadline)
+			return -ETIMEDOUT;
 
 		transferred = 0;
 		ret = libusb_bulk_transfer(ctx->handle, ctx->ep_in, rx + received,
 					   (int)(rx_cap - received), &transferred,
-					   LSTP_USB_TIMEOUT_MS);
+					   (unsigned int)(deadline - now));
+
 		if (ret)
 			return lstp_libusb_err(ret);
 		if (transferred <= 0)
@@ -493,7 +512,36 @@ static int lstp_usb_recv_packet(struct lstp_usb_ctx *ctx, uint8_t *rx, size_t rx
 }
 
 /*
- * One LSTP request/response on bulk OUT/IN via channel 0.
+ * Read bulk IN until a channel-0 response arrives. Every other packet
+ * (unsolicited IRQ/log packets from any channel, and any response-type
+ * packet on a data channel) that interleaves with the response is dropped,
+ * not treated as errors. The
+ * deadline covers the whole wait, so IRQ traffic cannot extend it.
+ */
+
+static int lstp_usb_recv_packet(struct lstp_usb_ctx *ctx, uint8_t *rx, size_t rx_cap,
+				size_t *pkt_len)
+{
+	uint64_t deadline = monotonic_cntr_ms_gettime() + LSTP_USB_RESPONSE_TIMEOUT_MS;
+	struct lstp_header *hdr = (struct lstp_header *)rx;
+	int ret;
+
+	for (;;) {
+		ret = lstp_usb_recv_one_packet(ctx, rx, rx_cap, pkt_len, deadline);
+		if (ret)
+			return ret;
+
+		/* A channel-0 response ends the wait; any other packet is dropped. */
+		if (hdr->ch_id == LSTP_CH0_ID && lstp_is_response(hdr->cmd_status))
+			return 0;
+
+		lstp_config_dbg("rx: dropped IRQ packet ch=%u cmd_status=0x%02x len=%zu\n",
+				hdr->ch_id, hdr->cmd_status, *pkt_len);
+	}
+}
+
+/*
+ * LSTP request/response on bulk OUT/IN via channel 0.
  * Builds request in tx, reads full response packet into rx.
  * On failure or bad status, drains stale IN data before returning.
  * Retries transient USB errors; sets *payload_len and optional *lstp_status_out.
@@ -559,11 +607,8 @@ static int lstp_usb_exchange(struct lstp_usb_ctx *ctx, uint8_t ch_id, uint8_t cm
 		return ret;
 	}
 
+	/* Already checked for only Channel-0 responses*/
 	hdr = (struct lstp_header *)rx;
-	if (!lstp_is_response(hdr->cmd_status)) {
-		drain_bulk_in(ctx);
-		return -EIO;
-	}
 
 	status = hdr->cmd_status & 0x7f;
 	if (lstp_status_out)
@@ -643,8 +688,8 @@ static int read_config_once(struct lstp_usb_ctx *ctx, uint8_t ch_id, uint16_t of
 	lstp_put_le16(req + 1, offset);
 	lstp_put_le16(req + 3, read_len);
 
-	ret = lstp_usb_exchange(ctx, 0, LSTP_CH0_CMD_READ_CONFIG, req, sizeof(req), rx, cap,
-				&payload_len, &lstp_status);
+	ret = lstp_usb_exchange(ctx, LSTP_CH0_ID, LSTP_CH0_CMD_READ_CONFIG, req, sizeof(req), rx,
+				cap, &payload_len, &lstp_status);
 	if (lstp_status_out)
 		*lstp_status_out = lstp_status;
 	if (ret)
@@ -743,8 +788,8 @@ int lstp_usb_write_config(struct lstp_usb_ctx *ctx, uint8_t ch_id, uint16_t offs
 
 	req_len = hdr_len + chunk_len;
 
-	ret = lstp_usb_exchange(ctx, 0, LSTP_CH0_CMD_WRITE_CONFIG, req, (uint16_t)req_len, rx,
-				sizeof(rx), &payload_len, &lstp_status);
+	ret = lstp_usb_exchange(ctx, LSTP_CH0_ID, LSTP_CH0_CMD_WRITE_CONFIG, req, (uint16_t)req_len,
+				rx, sizeof(rx), &payload_len, &lstp_status);
 	if (lstp_status_out)
 		*lstp_status_out = lstp_status;
 	return ret;
@@ -765,8 +810,8 @@ int lstp_usb_read_config_mode(struct lstp_usb_ctx *ctx, uint8_t *mode, uint8_t *
 	if (supported_out)
 		*supported_out = true;
 
-	ret = lstp_usb_exchange(ctx, 0, LSTP_CH0_CMD_READ_CONFIG_MODE, NULL, 0, rx, sizeof(rx),
-				&payload_len, &lstp_status);
+	ret = lstp_usb_exchange(ctx, LSTP_CH0_ID, LSTP_CH0_CMD_READ_CONFIG_MODE, NULL, 0, rx,
+				sizeof(rx), &payload_len, &lstp_status);
 	if (lstp_status_out)
 		*lstp_status_out = lstp_status;
 	if (ret) {
@@ -808,8 +853,8 @@ int lstp_usb_write_config_mode(struct lstp_usb_ctx *ctx, uint8_t mode,
 	req[0] = mode;
 	lstp_config_dbg("write_config_mode: sending mode 0x%02x (%s)\n", mode,
 			lstp_config_mode_str(mode));
-	ret = lstp_usb_exchange(ctx, 0, LSTP_CH0_CMD_WRITE_CONFIG_MODE, req, sizeof(req), rx,
-				sizeof(rx), &payload_len, &lstp_status);
+	ret = lstp_usb_exchange(ctx, LSTP_CH0_ID, LSTP_CH0_CMD_WRITE_CONFIG_MODE, req, sizeof(req),
+				rx, sizeof(rx), &payload_len, &lstp_status);
 	if (err && ret) {
 		err->err = ret;
 		err->ch_id = 0;
@@ -820,11 +865,16 @@ int lstp_usb_write_config_mode(struct lstp_usb_ctx *ctx, uint8_t mode,
 	return ret;
 }
 
-/* Discard stale bulk-IN packets after open or protocol desync. */
+/*
+ * Discard stale bulk-IN packets. Bounded: stops
+ * after LSTP_USB_DRAIN_QUIET_MS of silence or LSTP_USB_RESPONSE_TIMEOUT_MS in total,
+ * so a device streaming IRQ packets cannot hold it forever.
+ */
 
 static void drain_bulk_in(struct lstp_usb_ctx *ctx)
 {
 	uint8_t buf[LSTP_USB_EP_MAX_SIZE];
+	uint64_t hard_end = monotonic_cntr_ms_gettime() + LSTP_USB_RESPONSE_TIMEOUT_MS;
 	unsigned int drained = 0;
 	int ret;
 
@@ -836,8 +886,14 @@ static void drain_bulk_in(struct lstp_usb_ctx *ctx)
 	for (;;) {
 		int transferred = 0;
 
+		if (monotonic_cntr_ms_gettime() >= hard_end) {
+			lstp_config_dbg("drain: IN still active after %u ms, giving up\n",
+					LSTP_USB_RESPONSE_TIMEOUT_MS);
+			break;
+		}
+
 		ret = libusb_bulk_transfer(ctx->handle, ctx->ep_in, buf, (int)ctx->bulk_rx_size,
-					   &transferred, 50);
+					   &transferred, LSTP_USB_DRAIN_QUIET_MS);
 		if (ret == LIBUSB_ERROR_TIMEOUT || transferred == 0)
 			break;
 		if (ret == LIBUSB_ERROR_PIPE) {

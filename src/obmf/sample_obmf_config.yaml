@@ -1,0 +1,218 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Sample OBMF-ICP 1.0.0 (with Errata 1, including the 27 Nov register-map changes) configuration for obmf_config_tool: 10 GPIOs, one I2C controller
+# and one serial (UART) channel. It also documents every field the tool accepts.
+#
+#   obmf_config_tool -u <interface> -r [FILE]    read the device and write this format
+#   obmf_config_tool -u <interface> -w FILE      apply FILE to the device
+#
+# Only read-write fields are sent to the device. Fields marked "read-only" are reported by
+# the device: --read writes them and --write accepts but never sends them, so a dump can be
+# fed straight back in. Only gpio, serial and i2c_controller channels are supported; list
+# only the channels you want to configure.
+#
+# The device reports every channel and GPIO it can provide, so the YAML describes the whole
+# space: list every GPIO of a gpio channel (gpio_count must match the device) and mark the
+# ones you do not use with direction: disabled. Disabled GPIOs and channels (enabled: false)
+# are skipped by the driver.
+---
+schema_version: 1
+protocol: obmf-icp
+
+# Channel 0 (OBMF-ICP control channel). It is always present on the device, so it is not
+# listed under channels. Every key in this block is optional.
+device:
+  name: <name>                 # read-write, OBMF_DEVICE_NAME (UTF-8, max 31 bytes); written and applied
+                               # (CONFIG_CONTROL[APPLY_CONFIGURATION]) when it differs
+  obmf_version: 1.0            # read-only, OBMF_VER (BCD major.minor)
+  vendor_id: 0                 # read-only, PCI-SIG vendor ID, decimal (65535 = none)
+  device_id: 0                 # read-only, vendor-assigned device ID, decimal
+  num_channels: 3              # read-only, data channels only (excludes channel 0)
+
+  # read-only, CONFIG_STATUS[MANUF_CONFIG_LOCK_SUPPORTED]. When false the device cannot
+  # persist configuration and commit_lock is refused.
+  manuf_config_lock_supported: true
+
+  # read-only, CONFIG_STATUS[MANUF_CONFIG_LOCKED]. true only when Channel 0 and every
+  # channel are locked, so it stays false after a partial commit. A locked device still
+  # accepts runtime configuration if it reports RUNTIME_CONFIG_SUPPORTED, but a commit is
+  # refused.
+  manuf_config_locked: false
+
+  # Commit trigger, CONFIG_CONTROL[MANUF_CONFIG_LOCK_COMMIT].
+  # false (default): runtime configuration only. It is applied and read back, then
+  #                  discarded when the device resets.
+  # true:            after the configuration is applied and verified, write Channel 0 (if
+  #                  lock_request below is true) and every channel with lock_request: true
+  #                  to persistent storage. May be irreversible, and asks for confirmation
+  #                  (skip with -y). At least one of them needs lock_request: true.
+  commit_lock: false
+
+  # CONFIG_CONTROL[MANUF_CONFIG_LOCK_REQUEST]: persist Channel 0 (the device name) when
+  # commit_lock is true. Default false. Ignored (with a warning) when commit_lock is false.
+  # MANUF_CONFIG_LOCKED is only set once Channel 0 and all channels have been locked.
+  lock_request: false
+
+channels:
+  1:
+    type: gpio                 # gpio | serial | i2c_controller
+    enabled: true              # CHANNEL_CONTROL[CHANNEL_ENABLE]
+    name: GPIO_Channel         # CHANNEL_NAME (1-16 bytes)
+    device_role: producer      # read-only: producer | consumer | symmetric
+    configuration_locked: false # read-only, CHANNEL_STATUS[CONFIGURATION_LOCKED]
+    # CHANNEL_CONTROL[MANUF_CONFIG_LOCK_REQUEST]: persist this channel when
+    # device.commit_lock is true. Ignored (with a warning) when commit_lock is false.
+    lock_request: false
+    config:
+      gpio_count: 10           # read-only (1..4096); must match the device's GPIO count
+      pins:                    # position 0..gpio_count-1; every key below is required
+        0:
+          gpio_index: 0        # programmable GPIO_INDEX (0..4095), unique within the channel
+          name: Pin_1          # 1-32 bytes
+          direction: output    # output | input | disabled
+          default_output: low  # low | high | hi_z
+          output_drive: push_pull # push_pull | open_drain | open_source
+          output_persist_state: true # keep the output state across a device reset
+          bias: none           # none | pull_up | pull_down
+          bias_pull_strength_ohm: 0   # multiple of 16, 0 = not specified
+          output_drive_strength_ma: 0 # 0 = not specified
+          slew_rate: 0         # 0.1 ns steps, 0 = not specified
+          input_debounce_us: 0 # 0 = not specified
+        1:
+          gpio_index: 1
+          name: Pin_2
+          direction: input
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: false
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+        2:
+          gpio_index: 2
+          name: Pin_3
+          direction: output
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: false
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+        3:
+          gpio_index: 3
+          name: Pin_4
+          direction: output
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: false
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+        4:
+          gpio_index: 4
+          name: Pin_5
+          direction: output
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: false
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+        5:
+          gpio_index: 5
+          name: Pin_6
+          direction: output
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: false
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+        6:
+          gpio_index: 6
+          name: Pin_7
+          direction: output
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: false
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+        7:
+          gpio_index: 7
+          name: Pin_10
+          direction: output
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: false
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+        8:
+          gpio_index: 8
+          name: Pin_13
+          direction: output
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: false
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+        9:
+          gpio_index: 9
+          name: Pin_14
+          direction: output
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: false
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+  2:
+    type: i2c_controller
+    enabled: true
+    name: I2C_Channel
+    device_role: producer      # read-only
+    configuration_locked: false # read-only
+    lock_request: false
+    config:
+      speed: 100k              # 100k | 400k | 1m | 3p4m
+      glitch_filter_width_ns: 0     # 0-65535; 0 = glitch filter disabled/unsupported
+      scl_low_timeout_ms: 0         # 0-255; 0 = no/undefined SCL-low timeout
+      sda_low_timeout_ms: 0         # 0-255; 0 = no/undefined SDA-low timeout
+      arbitration_retries: 0        # 0-255; 0 = no multi-master support
+    control:                   # CHANNEL_SPECIFIC_CONTROL, optional
+      auto_bus_recovery_enable: false
+  3:
+    type: serial
+    enabled: true
+    name: UART Channel
+    device_role: producer      # read-only
+    configuration_locked: false # read-only
+    lock_request: false
+    config:
+      baud_rate: 115200        # UART_SPEED_HZ, non-zero
+      data_bits: 8             # 5-8
+      stop_bits: 1             # 1-2
+      parity: none             # none | odd | even | mark | space
+      flow_control: none       # none | xon_xoff | rts_cts | dtr_dsr
+...

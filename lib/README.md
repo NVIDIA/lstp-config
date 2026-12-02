@@ -17,7 +17,7 @@ Each architecture gets its own vendored libs (native or cross-built via
 On an x86_64 or aarch64 dev machine:
 
 ```sh
-sudo apt install gcc-arm-linux-gnueabihf gcc-x86-64-linux-gnu
+sudo apt install gcc-arm-linux-gnueabihf gcc-aarch64-linux-gnu gcc-x86-64-linux-gnu
 make clean-all
 make
 ```
@@ -27,10 +27,12 @@ Requires network (one-time download), `gcc`, `make`, `wget` or `curl`, `tar`.
 After `make`, verify:
 
 ```sh
-file build/lstp_config_tool_x86   # ELF 64-bit … x86-64 … statically linked
-file build/lstp_config_tool_ARM   # ELF 32-bit … ARM … statically linked
-ldd build/lstp_config_tool_x86    # not a dynamic executable
-ldd build/lstp_config_tool_ARM    # not a dynamic executable
+file build/lstp_config_tool_x86_64  # ELF 64-bit … x86-64 … statically linked
+file build/lstp_config_tool_ARM_32  # ELF 32-bit … ARM … statically linked
+file build/lstp_config_tool_ARM_64  # ELF 64-bit … ARM aarch64 … statically linked
+ldd build/lstp_config_tool_x86_64   # not a dynamic executable
+ldd build/lstp_config_tool_ARM_32   # not a dynamic executable
+ldd build/lstp_config_tool_ARM_64   # not a dynamic executable
 ```
 
 (`make` runs architecture checks automatically.)

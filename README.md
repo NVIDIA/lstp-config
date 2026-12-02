@@ -1,53 +1,88 @@
-# lstp_config_tool
+# LSTP and OBMF-ICP config tools
 
-Userspace LSTP configuration tool: **READ_CONFIG** / **WRITE_CONFIG** over
-**libusb**, with **YAML** read and write via libyaml. See [LSTP Specification 1.0.pdf](LSTP%20Specification%201.0.pdf) for more details on LSTP.
+This repository builds two userspace configuration tools. Each reads and writes device
+configuration over **libusb** as **YAML**, using libyaml:
 
-The tool only touches sysfs to temporarily unbind the normal `lstp` driver so libusb can claim the
-interface, then restores `lstp` on exit if it was bound at start.
+| Tool | Protocol | Source | Notes |
+|------|----------|--------|-------|
+| `lstp_config_tool` | LSTP: **READ_CONFIG** / **WRITE_CONFIG** ([LSTP Specification 1.0.pdf](LSTP%20Specification%201.0.pdf)) | `src/lstp/` | Built by `make` and `make x86/arm/arm64` |
+| `obmf_config_tool` | OBMF-ICP: register-map access on Channel 0 plus per-channel config (GPIO, Serial, I2C Controller) | `src/obmf/` | Built by `make` and `make obmf-x86/arm/arm64` |
+
+Both tools only touch sysfs to temporarily unbind the normal kernel driver (`lstp` or `obmf`) so
+libusb can claim the interface, then restore it on exit if it was bound at start.
 
 Licensed under the Apache License 2.0 — see [LICENSE](LICENSE).
 
+## Source layout
+
+```
+Makefile         top-level build for both tools
+src/lstp/        LSTP config tool (lstp_config_tool)
+src/obmf/        OBMF-ICP config tool (obmf_config_tool)
+board_configs/   LSTP board and sample YAML files
+lib/             vendored libusb / libyaml build script
+```
+
 ## Build
 
-`make` produces up to **two** deployable outputs when the required compilers are
+`make` produces up to **three binaries per tool** (six in total, `lstp_config_tool_*` and `obmf_config_tool_*`) when the required compilers are
 installed; missing cross-compilers are skipped (not an error).
 
 | Binary | Architecture | Typical target |
 |--------|--------------|----------------|
-| `build/lstp_config_tool_x86` | x86_64 | Intel/AMD laptop, dev VM |
-| `build/lstp_config_tool_ARM` | armhf (ARMv7 hard-float) | OpenBMC AST2600 / ARM BMCs |
+| `build/lstp_config_tool_x86_64` | x86_64 | Intel/AMD laptop, dev VM |
+| `build/lstp_config_tool_ARM_32` | 32-bit ARM | OpenBMC AST2600 / ARMv7 BMCs |
+| `build/lstp_config_tool_ARM_64` | 64-bit ARM | OpenBMC AST2700 / Raspberry Pi 64-bit / AArch64 systems |
 
-The ARM binary is built for **armv7-a** (AST2600). On 64-bit ARM hosts (e.g. RPi
-3+, some OpenBMC images), it runs via kernel 32-bit compat when enabled.
+The ARM_32 binary is built for **armv7-a** (AST2600). On 64-bit ARM hosts
+(e.g. some Raspberry Pi or OpenBMC images), it runs only when kernel 32-bit
+compat is enabled. Use ARM_64 for native 64-bit ARM systems.
 
 Install cross-compilers once, then build from **x86_64**, **aarch64**, or
 **armv7l**:
 
 ```sh
-sudo apt install gcc-arm-linux-gnueabihf gcc-x86-64-linux-gnu
+sudo apt install gcc-arm-linux-gnueabihf gcc-aarch64-linux-gnu gcc-x86-64-linux-gnu
 make clean-all
 make
-file build/lstp_config_tool_x86 build/lstp_config_tool_ARM
-ldd build/lstp_config_tool_ARM    # not a dynamic executable
+file build/lstp_config_tool_x86_64 build/lstp_config_tool_ARM_32 build/lstp_config_tool_ARM_64
+ldd build/lstp_config_tool_ARM_32    # not a dynamic executable
+ldd build/lstp_config_tool_ARM_64    # not a dynamic executable
 ```
 
-On **x86_64**, native `gcc` builds `build/lstp_config_tool_x86`; armhf is
-cross-compiled when `gcc-arm-linux-gnueabihf` is installed.
+On **x86_64**, native `gcc` builds `build/lstp_config_tool_x86_64`; ARM_32 and
+ARM_64 are cross-compiled when their compilers are installed.
 
-On **aarch64**, armhf and x86 are cross-compiled when their packages are
-installed.
+On **aarch64**, native `gcc` builds `build/lstp_config_tool_ARM_64`; ARM_32
+and x86_64 are cross-compiled when their packages are installed.
 
-On **armv7l** (32-bit ARM), native `gcc` builds `build/lstp_config_tool_ARM`; x86 is
-cross-compiled when `gcc-x86-64-linux-gnu` is installed.
+On **armv7l** (32-bit ARM), native `gcc` builds `build/lstp_config_tool_ARM_32`;
+x86_64 and ARM_64 are cross-compiled when their packages are installed.
 
 ```sh
-make        # x86 + arm when compilers are installed
-make x86    # x86_64 only
-make arm    # build/lstp_config_tool_ARM only
+make        # LSTP + OBMF tools: x86_64, ARM_32, ARM_64 when compilers are installed
+make x86    # build/lstp_config_tool_x86_64 only
+make arm    # build/lstp_config_tool_ARM_32 only
+make arm64  # build/lstp_config_tool_ARM_64 only
 ```
 
-## Run
+### OBMF-ICP tool
+
+`src/obmf/` builds a separate tool, `obmf_config_tool`, for OBMF-ICP devices (GPIO, Serial and
+I2C Controller channels). `make` builds it together with `lstp_config_tool`; to build only the OBMF tool for one architecture:
+
+```sh
+make obmf-x86    # build/obmf_config_tool_x86_64
+make obmf-arm    # build/obmf_config_tool_ARM_32
+make obmf-arm64  # build/obmf_config_tool_ARM_64
+```
+
+It targets OBMF-ICP 1.0.0 **with the 27 Nov 2026 errata-1**: 16-bit `CONFIG_STATUS` (0x27) and `CONFIG_CONTROL` (0x29) on Channel 0, `VENDOR_CONFIGURATION_OFFSET` at 0x2C, `CHANNEL_OFFSET` table at 0x30, and a 16-bit `CHANNEL_STATUS` (0x13) / `CHANNEL_CONTROL` (0x15) with `CONFIGURATION_DATA` at 0x24. Devices built to the plain 1.0.0 PDF or to the earlier register map are not supported: for example, a 2-byte I2C config is rejected with a size error, and the older offsets would read the wrong registers.
+
+It uses the same toolchain and options as `lstp_config_tool`. A reference YAML file is
+[src/obmf/sample_obmf_config.yaml](src/obmf/sample_obmf_config.yaml).
+
+## Run (LSTP)
 
 `--usb-path` and either `--read` or `--write` are required (sysfs interface id).
 Root (sudo) is required for driver unbind and USB access.
@@ -57,14 +92,14 @@ Root (sudo) is required for driver unbind and USB access.
 Read all channels from the device and write YAML:
 
 ```sh
-sudo ./build/lstp_config_tool_ARM -u 1-1.1:1.2 -r
+sudo ./build/lstp_config_tool_ARM_32 -u 1-1.1:1.2 -r
 ```
 
 If `FILE` is omitted, the output filename is derived from the
 management channel name before the first `_`:
 
 ```sh
-sudo ./build/lstp_config_tool_ARM -u 1-1.1:1.2 -r out.yaml
+sudo ./build/lstp_config_tool_ARM_32 -u 1-1.1:1.2 -r out.yaml
 ```
 
 Read path:
@@ -81,7 +116,7 @@ Non-volatile writes may consume OTP space on devices without flash firmware; loc
 permanently fuses the config and cannot be undone.
 
 ```sh
-sudo ./build/lstp_config_tool_ARM -u 1-1.1:1.2 -w write.yaml
+sudo ./build/lstp_config_tool_ARM_32 -u 1-1.1:1.2 -w write.yaml
 ```
 
 
@@ -95,10 +130,53 @@ sudo ./build/lstp_config_tool_ARM -u 1-1.1:1.2 -w write.yaml
 | `-r`, `--read [FILE]` | Read config from device and write YAML (default FILE: `<name before '_'>.yaml`) |
 | `-w`, `--write FILE` | Load YAML and WRITE_CONFIG to device |
 | `-y`, `--yes` | With `--write`: skip confirmation for `lock_state` nonvolatile or locked |
+| `-f`, `--force` | Force write even through errors, mismatches, or protocol violations |
 | `-d`, `--debug` | Verbose USB/protocol logging |
 | `-h`, `--help` | Usage |
 
-## YAML
+## Run (OBMF-ICP)
+
+`obmf_config_tool` takes the same options as `lstp_config_tool`: `--usb-path` and either `--read`
+or `--write` are required, and root (sudo) is needed for driver unbind and USB access.
+
+```sh
+sudo ./build/obmf_config_tool_x86_64 -u 1-1.1:1.2 -r              # read; output file is <device name>.yaml, e.g. MY_BOARD_A00.yaml
+sudo ./build/obmf_config_tool_x86_64 -u 1-1.1:1.2 -r out.yaml     # read to a named file
+sudo ./build/obmf_config_tool_x86_64 -u 1-1.1:1.2 -w write.yaml   # validate, write, apply, verify
+```
+
+Read path:
+
+1. Read the Channel 0 register map (device name, vendor and device ID, channel count, lock state)
+2. Read each channel's header and config; channel types other than GPIO, Serial and I2C Controller
+   are skipped with a warning
+3. Write YAML (`schema_version: 1`, `protocol: obmf-icp`)
+
+Write path:
+
+1. Validate the whole YAML before any USB access
+2. Check every YAML channel against the device (type, config size, GPIO count)
+3. Refuse the write if `CONFIG_CONTROL[MANUF_PERSIST_ON_APPLY]` is already pending (the next apply
+   would save to non-volatile memory); reset the device and retry
+4. Write only the read-write fields, then apply (runtime only):
+   - `device.name` is buffered by the device, so it is applied with
+     `CONFIG_CONTROL[APPLY_CONFIGURATION]` and checked with `CONFIG_STATUS[CONFIGURATION_VALID]`
+   - each channel is applied with `CHANNEL_CONTROL[APPLY_CONFIGURATION]` and checked with
+     `CHANNEL_STATUS[CONFIGURATION_VALID]`
+   - a locked item is refused unless it reports `RUNTIME_CONFIG_SUPPORTED`; the device would ignore
+     the write
+5. Read back and verify (reads return the applied configuration, not the buffered one)
+6. Only when `device.commit_lock: true`: persist and lock. The tool selects Channel 0 (when
+   `device.lock_request: true`) and every channel with `lock_request: true`, then sets `CONFIG_CONTROL[MANUF_CONFIG_LOCK_COMMIT]`, waits
+   for it to clear and checks `CONFIGURATION_LOCKED` on each selected item. This is
+   **irreversible**, so the tool asks for confirmation first (skipped with `-y`)
+
+The tool never sets `RUNTIME_CONFIG_DISABLE` or `MANUF_PERSIST_ON_APPLY`.
+
+Options: `-u`, `-r [FILE]`, `-w FILE`, `-y` (skip the commit confirmation), `-d`, `-h`; see
+`obmf_config_tool --help`. `-r` and `-w` are mutually exclusive.
+
+## YAML (LSTP)
 
 - Root: `schema_version: 1`, `channels:` map keyed by channel id
 - Channel 0: `type: management`, `lock_state: nonvolatile\|locked\|volatile`, plus `config.lstp_version` and `config.num_channels`
@@ -106,7 +184,7 @@ sudo ./build/lstp_config_tool_ARM -u 1-1.1:1.2 -w write.yaml
 - READ_CONFIG output is normalized to the current schema. Newer firmware may return bytes beyond the current known config layout; the tool drops those bytes, prints a warning, and does not preserve them in YAML. Any other unexpected read size fails the read.
 - WRITE_CONFIG sends only fields this tool understands. Valid current YAML may still fail on a target board if the config state is locked/fused or firmware rejects an unsupported option, nonexistent offset, or size policy.
 - **Write validation** is strict: every schema field must be present with a valid value; channel count must match `num_channels`
-- Optional YAML document markers (`---` at the top, `...` at the end) are ignored by the parser; only `schema_version` and `channels` content matter. Files under `sample_config/` may include them for readability.
+- Optional YAML document markers (`---` at the top, `...` at the end) are ignored by the parser; only `schema_version` and `channels` content matter. Files under `board_configs/` may include them for readability.
 
 ### Write-time value checks (selected)
 
@@ -135,11 +213,36 @@ Example files in the repo:
 
 | File | Description |
 |------|-------------|
-| `sample_config/lstp_config.yaml` | YAML schema stub (top-level shape) |
-| `sample_config/sample_config_schema.yaml` | Per-channel config field reference (all types) |
-| `sample_config/sample_all_channels.yaml` | Reference: management + SPI + GPIO + I2C + UART + IPMI + MMIO |
-| `sample_config/sample_0_channels.yaml` | No I/O channels (management only) |
-| `sample_config/sample_gpio14.yaml` | Default: 1 GPIO channel (14 pins) |
-| `sample_config/sample_gpio12_uart.yaml` | 1 GPIO channel (12 pins) + 1 UART channel |
-| `sample_config/sample_gpio12_i2c.yaml` | 1 GPIO channel (12 pins) + 1 I2C channel |
-| `sample_config/sample_gpio10_uart_i2c.yaml` | 1 GPIO channel (10 pins) + 1 UART + 1 I2C |
+| `board_configs/lstp_config_schema.yaml` | YAML schema and per-channel config field reference |
+| `board_configs/sample_all_channels.yaml` | Reference: management + SPI + GPIO + I2C + UART + IPMI + MMIO |
+| `board_configs/sample_0_channels.yaml` | No I/O channels (management only) |
+| `board_configs/sample_gpio14.yaml` | Default: 1 GPIO channel (14 pins) |
+| `board_configs/sample_gpio12_uart.yaml` | 1 GPIO channel (12 pins) + 1 UART channel |
+| `board_configs/sample_gpio12_i2c.yaml` | 1 GPIO channel (12 pins) + 1 I2C channel |
+| `board_configs/sample_gpio10_uart_i2c.yaml` | 1 GPIO channel (10 pins) + 1 UART + 1 I2C |
+
+## YAML (OBMF-ICP)
+
+[src/obmf/sample_obmf_config.yaml](src/obmf/sample_obmf_config.yaml) documents every field. In short:
+
+- Root: `schema_version: 1`, `protocol: obmf-icp`, optional `device:` block, `channels:` keyed 1-255
+- The YAML lists the full space: every GPIO of a channel (set unused ones to `direction: disabled`)
+  and every supported channel (set unused ones to `enabled: false`)
+- Writes send only read-write fields; read-only values (for example `device_role`, lock state) are
+  reported on read and ignored on write
+- `device.commit_lock` is the only way to persist and lock; there is no non-volatile-but-unlocked mode
+- A commit locks only what is selected: Channel 0 with `device.lock_request: true` (default false)
+  and each channel with `lock_request: true`. At least one must be selected. Leave an item
+  unselected to keep it changeable. `manuf_config_locked` (`MANUF_CONFIG_LOCKED`) is reported only once Channel 0 and **all** channels
+  are locked, so it stays false after a partial commit
+- Locked devices still accept runtime configuration if they report `RUNTIME_CONFIG_SUPPORTED`
+
+Example files in the repo:
+
+| File | Description |
+|------|-------------|
+| `board_configs/obmf/obmf_config_schema.yaml` | YAML schema and per-channel config field reference |
+| `board_configs/obmf/sample_gpio12_uart.yaml` | 1 GPIO channel (12 GPIOs) + 1 serial (UART) channel |
+| `board_configs/obmf/sample_gpio12_i2c.yaml` | 1 GPIO channel (12 GPIOs) + 1 I2C controller channel |
+| `board_configs/obmf/sample_gpio10_uart_i2c.yaml` | 1 GPIO channel (10 GPIOs) + 1 I2C controller + 1 serial (UART) channel |
+| `src/obmf/sample_obmf_config.yaml` | Fully annotated reference for every field |
