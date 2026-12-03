@@ -11,6 +11,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define RET_SUCCESS 0
+#define RET_FAIL 1
+#define RET_SKIP 2
+
 /* Print CLI usage to stderr. */
 
 static void usage(const char *prog)
@@ -22,6 +26,7 @@ static void usage(const char *prog)
 		"                        (default FILE: <name before '_'>.yaml)\n"
 		"  -w, --write FILE      Write mode: load YAML and WRITE_CONFIG to device\n"
 		"  -y, --yes             With --write: skip confirmation for nonvolatile or locked modes\n"
+		"  -f, --force           Force write even through errors, mismatches, or protocol violations\n"
 		"  -d, --debug           Verbose progress and protocol logging\n"
 		"  -h, --help            Show this help\n"
 		"\n"
@@ -107,10 +112,12 @@ int main(int argc, char **argv)
 	const char *output;
 	bool read_mode = false;
 	bool debug = false;
-	bool assume_yes = false;
+	bool skip_nonvolatile_confirmation = false;
+	bool user_force_flash = false;
 	bool prepared = false;
 	bool had_main_driver = false;
 	bool write_loaded = false;
+	bool lock_matches = false;
 	struct lstp_usb_identity dev;
 	struct lstp_config cfg;
 	struct lstp_config readback;
@@ -126,12 +133,13 @@ int main(int argc, char **argv)
 		{ "read", optional_argument, NULL, 'r' },
 		{ "write", required_argument, NULL, 'w' },
 		{ "yes", no_argument, NULL, 'y' },
+		{ "force", no_argument, NULL, 'f' },
 		{ "debug", no_argument, NULL, 'd' },
 		{ "help", no_argument, NULL, 'h' },
 		{ NULL, 0, NULL, 0 },
 	};
 
-	while ((c = getopt_long(argc, argv, "u:r::w:ydh", opts, NULL)) != -1) {
+	while ((c = getopt_long(argc, argv, "u:r::w:yfdh", opts, NULL)) != -1) {
 		switch (c) {
 		case 'u':
 			usb_path = optarg;
@@ -145,7 +153,10 @@ int main(int argc, char **argv)
 			write_arg = optarg;
 			break;
 		case 'y':
-			assume_yes = true;
+			skip_nonvolatile_confirmation = true;
+			break;
+		case 'f':
+			user_force_flash = true;
 			break;
 		case 'd':
 			debug = true;
@@ -188,12 +199,11 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
-	if (assume_yes && !write_arg) {
+	if (skip_nonvolatile_confirmation && !write_arg) {
 		fprintf(stderr, "error: -y/--yes is only valid with --write\n");
 		usage(argv[0]);
 		return 1;
 	}
-
 	lstp_config_init(&cfg);
 	lstp_config_error_init(&cfg_err);
 
@@ -207,18 +217,6 @@ int main(int argc, char **argv)
 		}
 		write_loaded = true;
 		lstp_config_debug("lstp_config: loaded and validated %s\n", write_arg);
-
-		if (cfg.channels[0].lock_known) {
-			uint8_t desired = cfg.channels[0].config_mode;
-
-			if ((desired == LSTP_CONFIG_MODE_NONVOLATILE ||
-			     desired == LSTP_CONFIG_MODE_LOCKED) &&
-			    !assume_yes && !confirm_write_config_mode(desired)) {
-				fprintf(stderr, "lstp_config: write cancelled\n");
-				lstp_config_free(&cfg);
-				return 1;
-			}
-		}
 	}
 
 	ret = lstp_discover(usb_path, &dev);
@@ -259,6 +257,44 @@ int main(int argc, char **argv)
 	}
 
 	if (write_arg) {
+		if (!user_force_flash) {
+			lstp_config_init(&readback);
+			lstp_config_error_init(&cfg_err);
+			ret = lstp_usb_read_all_channels(usb, &readback, &cfg_err);
+			if (ret) {
+				lstp_config_error_print(&cfg_err, stderr);
+				lstp_config_free(&readback);
+				lstp_config_free(&cfg);
+				ret = RET_FAIL;
+				goto out;
+			}
+
+			verify_mismatches =
+				lstp_config_compare_written(&cfg, &readback, stderr, true);
+			lock_matches = lstp_config_check_lock_state(&cfg, &readback);
+			lstp_config_free(&readback);
+			if (verify_mismatches == 0 && lock_matches) {
+				fprintf(stderr,
+					"lstp_config: device is already at the desired config\n");
+				lstp_config_free(&cfg);
+				ret = RET_SKIP;
+				goto out;
+			}
+		}
+
+		if (cfg.channels[LSTP_CH0_ID].lock_known) {
+			uint8_t desired = cfg.channels[LSTP_CH0_ID].config_mode;
+
+			if ((desired == LSTP_CONFIG_MODE_NONVOLATILE ||
+			     desired == LSTP_CONFIG_MODE_LOCKED) &&
+			    !skip_nonvolatile_confirmation && !confirm_write_config_mode(desired)) {
+				fprintf(stderr, "lstp_config: write cancelled\n");
+				lstp_config_free(&cfg);
+				ret = RET_FAIL;
+				goto out;
+			}
+		}
+
 		ret = lstp_usb_write_all_channels(usb, &cfg, &cfg_err);
 		if (ret) {
 			lstp_config_error_print(&cfg_err, stderr);
@@ -280,7 +316,7 @@ int main(int argc, char **argv)
 			goto out;
 		}
 
-		verify_mismatches = lstp_config_compare_written(&cfg, &readback, stderr);
+		verify_mismatches = lstp_config_compare_written(&cfg, &readback, stderr, false);
 		lstp_config_free(&readback);
 		if (verify_mismatches) {
 			fprintf(stderr,

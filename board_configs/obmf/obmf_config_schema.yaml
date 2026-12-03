@@ -1,0 +1,82 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# OBMF-ICP YAML schema stub: field reference for every supported channel type.
+# Not write-ready. Copy fields into a board-specific file (see sample_gpio12_uart.yaml,
+# sample_gpio12_i2c.yaml and sample_gpio10_uart_i2c.yaml) or run obmf_config_tool --read.
+# Fully annotated example: ../../src/obmf/sample_obmf_config.yaml
+# Targets OBMF-ICP 1.0.0 with Errata 1 (27 Nov register map). Only gpio, serial and i2c_controller are supported.
+#
+# The YAML describes the whole space the device reports: list every GPIO of a gpio channel
+# (set unused ones to direction: disabled) and every supported channel you want to control
+# (set unused ones to enabled: false). Only read-write fields are sent to the device;
+# fields marked "read-only" are reported by --read and ignored by --write.
+---
+schema_version: 1                # required, must be 1
+protocol: obmf-icp               # required
+
+# Channel 0 is always present, so it is not listed under channels. Every key is optional.
+device:
+  name: <string>                 # read-write, max 31 bytes
+  obmf_version: <major.minor>    # read-only (BCD), e.g. 1.0
+  vendor_id: <0..65535>          # read-only, decimal
+  device_id: <0..65535>          # read-only, decimal
+  num_channels: <uint8>          # read-only, data channels only (excludes channel 0)
+  manuf_config_lock_supported: <bool>   # read-only
+  manuf_config_locked: <bool>           # read-only, true only when Channel 0 and all channels are locked
+  commit_lock: <bool>            # default false. true persists and locks Channel 0 (if lock_request
+                                 # below is true) and the channels with lock_request: true
+                                 # (irreversible, asks for confirmation)
+  lock_request: <bool>           # default false. persist Channel 0 when commit_lock is true
+
+channels:                        # keyed by channel number 1..255
+  1:
+    type: gpio                   # required: gpio | serial | i2c_controller
+    enabled: <bool>              # required
+    name: <string>               # required, 1-16 bytes
+    device_role: <producer|consumer|symmetric>   # read-only
+    configuration_locked: <bool>                 # read-only
+    lock_request: <bool>         # persist this channel when device.commit_lock is true
+    config:                      # required
+      gpio_count: <1..4096>      # read-only, must match the device's GPIO count
+      pins:                      # required: every position 0..gpio_count-1
+        0:
+          # All keys below are required.
+          # gpio_index: <0..4095>, unique within the channel
+          # name: <string, 1-32 bytes>
+          # direction: <output|input|disabled>
+          # default_output: <low|high|hi_z>
+          # output_drive: <push_pull|open_drain|open_source>
+          # output_persist_state: <bool>
+          # bias: <none|pull_up|pull_down>
+          # bias_pull_strength_ohm: <0..1048560, multiple of 16>
+          # output_drive_strength_ma: <uint16>
+          # slew_rate: <uint16>          # wire units: 0.1 ns steps
+          # input_debounce_us: <uint16>
+        # 1:
+        #   ...
+  2:
+    type: i2c_controller
+    enabled: <bool>
+    name: <string>
+    config:
+      # All keys below are required.
+      # speed: <100k|400k|1m|3p4m>
+      # glitch_filter_width_ns: <0..65535>   # 0 = glitch filter disabled/unsupported
+      # scl_low_timeout_ms: <0..255>         # 0 = no/undefined timeout
+      # sda_low_timeout_ms: <0..255>         # 0 = no/undefined timeout
+      # arbitration_retries: <0..255>        # 0 = no multi-master support
+    control:                     # optional, CHANNEL_SPECIFIC_CONTROL
+      # auto_bus_recovery_enable: <bool>
+  3:
+    type: serial
+    enabled: <bool>
+    name: <string>
+    config:
+      # All keys below are required.
+      # baud_rate: <uint32, nonzero>
+      # data_bits: <5..8>
+      # stop_bits: <1|2>
+      # parity: <none|odd|even|mark|space>
+      # flow_control: <none|xon_xoff|rts_cts|dtr_dsr>
+...

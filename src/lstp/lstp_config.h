@@ -19,6 +19,12 @@
 #define LSTP_YAML_SCHEMA_VERSION 1
 
 #define LSTP_USB_TIMEOUT_MS 1000
+/* Max wait for one response; also the hard cap on drain_bulk_in() if IN never goes quiet. */
+/* 10x the LSTP spec timeout to accomodate if the host or bus is slow and introduces extra latency.
+ */
+#define LSTP_USB_RESPONSE_TIMEOUT_MS 1000
+/* drain_bulk_in treats this much IN silence as "empty". */
+#define LSTP_USB_DRAIN_QUIET_MS 50
 #define LSTP_USB_EP_MIN_SIZE 64
 #define LSTP_USB_EP_MAX_SIZE 512
 
@@ -26,6 +32,7 @@
 #define LSTP_USB_SUBCLASS 0x3f
 #define LSTP_USB_PROTOCOL 0x01
 
+#define LSTP_CH0_ID 0
 #define LSTP_CH0_CMD_READ_CONFIG 0x08
 #define LSTP_CH0_CMD_WRITE_CONFIG 0x09
 #define LSTP_CH0_CMD_WRITE_CONFIG_MODE 0x0a
@@ -410,6 +417,9 @@ int lstp_validate_gpio_pin_config(const struct lstp_gpio_pin_config_wire *cfg);
 bool lstp_gpio_pin_name_valid(const char *name, size_t len);
 
 unsigned int lstp_config_compare_written(const struct lstp_config *expected,
-					 const struct lstp_config *actual, FILE *output);
+					 const struct lstp_config *actual, FILE *output,
+					 bool suppress_log);
+bool lstp_config_check_lock_state(const struct lstp_config *expected,
+				  const struct lstp_config *actual);
 
 #endif /* LSTP_CONFIG_H */

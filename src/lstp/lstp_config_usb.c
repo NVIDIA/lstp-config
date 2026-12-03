@@ -852,7 +852,7 @@ static int read_one_channel(struct lstp_usb_ctx *ctx, uint8_t channel_id,
 	return 0;
 }
 
-/* Paginated WRITE_CONFIG from channel with retry on transient errors. */
+/* Paginated WRITE_CONFIG from channel with retry on transient errors */
 
 static int write_one_channel(struct lstp_usb_ctx *ctx, struct lstp_channel *channel,
 			     struct lstp_config_error *err)
@@ -930,6 +930,7 @@ static int write_one_channel(struct lstp_usb_ctx *ctx, struct lstp_channel *chan
 			if (!ret || !lstp_usb_error_retriable(ret))
 				break;
 		}
+
 		if (ret) {
 			lstp_config_error_record(err, ret, channel->ch_id, offset,
 						 LSTP_CFG_OP_WRITE_CONFIG, lstp_status,

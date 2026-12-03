@@ -1,0 +1,167 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Device with 1 GPIO channel (10 GPIOs) + 1 I2C controller + 1 serial (UART) channel
+# See obmf_config_schema.yaml for the field reference and ../../src/obmf/sample_obmf_config.yaml
+# for a fully annotated example. OBMF-ICP 1.0.0 with Errata 1.
+---
+schema_version: 1
+protocol: obmf-icp
+device:
+  name: OBMF_DEVICE
+  num_channels: 3           # read-only, data channels only
+  commit_lock: false           # true persists and locks (irreversible); asks for confirmation
+  lock_request: false          # true = persist Channel 0 when commit_lock is true
+channels:
+  1:
+    type: gpio
+    enabled: true
+    name: GPIO
+    lock_request: false          # true = persist this channel when device.commit_lock is true
+    config:
+      gpio_count: 10
+      pins:
+        0:
+          gpio_index: 0
+          name: GPIO0
+          direction: input
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: true
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+        1:
+          gpio_index: 1
+          name: GPIO1
+          direction: input
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: true
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+        2:
+          gpio_index: 2
+          name: GPIO2
+          direction: input
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: true
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+        3:
+          gpio_index: 3
+          name: GPIO3
+          direction: input
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: true
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+        4:
+          gpio_index: 4
+          name: GPIO4
+          direction: input
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: true
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+        5:
+          gpio_index: 5
+          name: GPIO5
+          direction: input
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: true
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+        6:
+          gpio_index: 6
+          name: GPIO6
+          direction: input
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: true
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+        7:
+          gpio_index: 7
+          name: GPIO7
+          direction: input
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: true
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+        8:
+          gpio_index: 8
+          name: GPIO8
+          direction: input
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: true
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+        9:
+          gpio_index: 9
+          name: GPIO9
+          direction: input
+          default_output: low
+          output_drive: push_pull
+          output_persist_state: true
+          bias: none
+          bias_pull_strength_ohm: 0
+          output_drive_strength_ma: 0
+          slew_rate: 0
+          input_debounce_us: 0
+  2:
+    type: i2c_controller
+    enabled: true
+    name: I2C
+    lock_request: false          # true = persist this channel when device.commit_lock is true
+    config:
+      speed: 100k
+      glitch_filter_width_ns: 0
+      scl_low_timeout_ms: 0
+      sda_low_timeout_ms: 0
+      arbitration_retries: 0
+    control:
+      auto_bus_recovery_enable: false
+  3:
+    type: serial
+    enabled: true
+    name: UART
+    lock_request: false          # true = persist this channel when device.commit_lock is true
+    config:
+      baud_rate: 115200
+      data_bits: 8
+      stop_bits: 1
+      parity: none
+      flow_control: none
+...

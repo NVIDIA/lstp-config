@@ -4,7 +4,7 @@
 # YAML schema stub: field reference for every supported channel type.
 # Not write-ready — copy fields into a board-specific file under sample_config/.
 # See sample_all_channels.yaml for a populated example.
-# Top-level shape: sample_config/lstp_config.yaml
+# Top-level shape: sample_config/lstp_config_schema.yaml
 ---
 schema_version: 1
 channels:
