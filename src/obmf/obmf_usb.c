@@ -913,7 +913,8 @@ int obmf_usb_write_reg16(struct obmf_usb_ctx *ctx, uint32_t addr, uint16_t value
 int obmf_usb_read_config_status(struct obmf_usb_ctx *ctx, uint16_t *config_status,
 				uint8_t *obmf_status_out)
 {
-	return obmf_usb_read_reg16(ctx, OBMF_CH0_CONFIG_STATUS, config_status, obmf_status_out);
+	return obmf_usb_read_reg16(ctx, offsetof(struct obmf_ch0_regs_wire, config_status),
+				   config_status, obmf_status_out);
 }
 
 /*

@@ -188,7 +188,7 @@ static int read_channel_header(struct obmf_usb_ctx *ctx, uint8_t channel_id, uin
 			       struct obmf_chcfg_hdr_wire *hdr, struct obmf_config_error *err)
 {
 	struct obmf_config_error_meta meta = { .chunk_len = sizeof(uint32_t) };
-	uint32_t reg = OBMF_CH0_CHANNEL_OFFSET_REG(channel_id);
+	uint32_t reg = (uint32_t)(sizeof(struct obmf_ch0_regs_wire) + 4u * (channel_id - 1u));
 	uint8_t raw[sizeof(uint32_t)];
 	uint8_t obmf_status = OBMF_STATUS_NONE;
 	int ret;
@@ -249,7 +249,8 @@ static int read_one_channel(struct obmf_usb_ctx *ctx, uint8_t channel_id, struct
 	if (hdr.number != channel_id) {
 		fprintf(stderr, "obmf_config: channel %u: device reports CHANNEL_NUMBER %u\n",
 			channel_id, hdr.number);
-		obmf_config_error_record(err, -EIO, channel_id, OBMF_CHCFG_NUMBER,
+		obmf_config_error_record(err, -EIO, channel_id,
+					 offsetof(struct obmf_chcfg_hdr_wire, number),
 					 OBMF_CFG_OP_READ_CHANNEL_HDR, OBMF_STATUS_NONE, NULL);
 		return -EIO;
 	}
@@ -264,7 +265,8 @@ static int read_one_channel(struct obmf_usb_ctx *ctx, uint8_t channel_id, struct
 	channel->present = true;
 	channel->ch_id = channel_id;
 	channel->ch_type = hdr.type;
-	channel->enabled = (obmf_le16(hdr.control) & OBMF_CHCTL_ENABLE) != 0;
+	/* CHANNEL_CONTROL[ENABLE] self-clears after an apply, so the state comes from status. */
+	channel->enabled = (obmf_le16(hdr.status) & OBMF_CHSTAT_ENABLED) != 0;
 	obmf_copy_name(channel->name, sizeof(channel->name), hdr.name, sizeof(hdr.name));
 	channel->device_role = hdr.device_role;
 	channel->ch_status = obmf_le16(hdr.status);
@@ -281,14 +283,16 @@ static int read_one_channel(struct obmf_usb_ctx *ctx, uint8_t channel_id, struct
 	total_config = channel->config_size;
 	/* GPIO is the largest config this tool understands. */
 	if (total_config > OBMF_GPIO_CFG_SIZE(OBMF_GPIO_MAX_COUNT)) {
-		obmf_config_error_record(err, -EIO, channel_id, OBMF_CHCFG_CONFIG_SIZE,
+		obmf_config_error_record(err, -EIO, channel_id,
+					 offsetof(struct obmf_chcfg_hdr_wire, config_size),
 					 OBMF_CFG_OP_READ_CONFIG, OBMF_STATUS_NONE, NULL);
 		return -EIO;
 	}
 	if (total_config) {
 		channel->config = malloc(total_config);
 		if (!channel->config) {
-			obmf_config_error_record(err, -ENOMEM, channel_id, OBMF_CHCFG_CONFIG_DATA,
+			obmf_config_error_record(err, -ENOMEM, channel_id,
+						 sizeof(struct obmf_chcfg_hdr_wire),
 						 OBMF_CFG_OP_READ_CONFIG, OBMF_STATUS_NONE, NULL);
 			return -ENOMEM;
 		}
@@ -298,7 +302,7 @@ static int read_one_channel(struct obmf_usb_ctx *ctx, uint8_t channel_id, struct
 			channel_id, total_config, max_chunk, channel->ch_type);
 
 	while (config_have < total_config) {
-		uint32_t offset = OBMF_CHCFG_CONFIG_DATA + (uint32_t)config_have;
+		uint32_t offset = sizeof(struct obmf_chcfg_hdr_wire) + (uint32_t)config_have;
 		size_t want = total_config - config_have;
 		struct obmf_config_error_meta read_error_meta = {
 			.ch_type = channel->ch_type,
@@ -351,7 +355,7 @@ static int read_one_channel(struct obmf_usb_ctx *ctx, uint8_t channel_id, struct
 					     (uint16_t)channel->config_len,
 		};
 
-		obmf_config_error_record(err, ret, channel_id, OBMF_CHCFG_CONFIG_DATA,
+		obmf_config_error_record(err, ret, channel_id, sizeof(struct obmf_chcfg_hdr_wire),
 					 OBMF_CFG_OP_READ_CONFIG, OBMF_STATUS_NONE,
 					 &read_error_meta);
 		return ret;
@@ -372,13 +376,16 @@ static bool config_byte_writable(uint8_t ch_type, size_t off)
 	switch (ch_type) {
 	case OBMF_CH_TYPE_I2C_CONTROLLER:
 		return off != offsetof(struct obmf_i2c_config_wire, options);
-	case OBMF_CH_TYPE_GPIO:
-		/* The count is read-only, and so are the reserved bytes ending each entry. */
+	case OBMF_CH_TYPE_GPIO: {
+		size_t entry_off;
+		/* The count is read-only, and so are the reserved bytes inside each entry. */
 		if (off < sizeof(struct obmf_gpio_config_hdr_wire))
 			return false;
-		return (off - sizeof(struct obmf_gpio_config_hdr_wire)) %
-			       sizeof(struct obmf_gpio_entry_wire) <
-		       offsetof(struct obmf_gpio_entry_wire, reserved);
+		entry_off = (off - sizeof(struct obmf_gpio_config_hdr_wire)) %
+			    sizeof(struct obmf_gpio_entry_wire);
+		return entry_off != offsetof(struct obmf_gpio_entry_wire, reserved0) &&
+		       entry_off < offsetof(struct obmf_gpio_entry_wire, reserved1);
+	}
 	default:
 		return true;
 	}
@@ -396,9 +403,11 @@ static int require_runtime_config(struct obmf_usb_ctx *ctx, uint8_t ch_id, uint3
 	uint8_t obmf_status = OBMF_STATUS_NONE;
 	int ret;
 
-	ret = obmf_usb_read_reg16(ctx, base + OBMF_CHCFG_STATUS, &status, &obmf_status);
+	ret = obmf_usb_read_reg16(ctx, base + offsetof(struct obmf_chcfg_hdr_wire, status), &status,
+				  &obmf_status);
 	if (ret) {
-		obmf_config_error_record(err, ret, ch_id, OBMF_CHCFG_STATUS,
+		obmf_config_error_record(err, ret, ch_id,
+					 offsetof(struct obmf_chcfg_hdr_wire, status),
 					 OBMF_CFG_OP_READ_CHANNEL_HDR, obmf_status, NULL);
 		return ret;
 	}
@@ -406,7 +415,8 @@ static int require_runtime_config(struct obmf_usb_ctx *ctx, uint8_t ch_id, uint3
 		fprintf(stderr,
 			"obmf_config: channel %u is locked and runtime configuration is not supported\n",
 			ch_id);
-		obmf_config_error_record(err, -EPERM, ch_id, OBMF_CHCFG_STATUS,
+		obmf_config_error_record(err, -EPERM, ch_id,
+					 offsetof(struct obmf_chcfg_hdr_wire, status),
 					 OBMF_CFG_OP_WRITE_CONFIG, OBMF_STATUS_NONE, NULL);
 		return -EPERM;
 	}
@@ -450,7 +460,8 @@ static int write_one_channel(struct obmf_usb_ctx *ctx, struct obmf_channel *chan
 
 		fprintf(stderr, "obmf_config: channel %u config is invalid for type 0x%02x\n",
 			channel->ch_id, channel->ch_type);
-		obmf_config_error_record(err, ret, channel->ch_id, OBMF_CHCFG_CONFIG_DATA,
+		obmf_config_error_record(err, ret, channel->ch_id,
+					 sizeof(struct obmf_chcfg_hdr_wire),
 					 OBMF_CFG_OP_WRITE_CONFIG, OBMF_STATUS_NONE,
 					 &write_error_meta);
 		return ret;
@@ -474,10 +485,11 @@ static int write_one_channel(struct obmf_usb_ctx *ctx, struct obmf_channel *chan
 		memcpy(name, channel->name, strnlen(channel->name, sizeof(name)));
 		obmf_config_dbg("ch_%u: writing CHANNEL_NAME '%s'\n", channel->ch_id,
 				channel->name);
-		ret = obmf_usb_write_config(ctx, base + OBMF_CHCFG_NAME, (const uint8_t *)name,
-					    sizeof(name), &obmf_status);
+		ret = obmf_usb_write_config(ctx, base + offsetof(struct obmf_chcfg_hdr_wire, name),
+					    (const uint8_t *)name, sizeof(name), &obmf_status);
 		if (ret) {
-			obmf_config_error_record(err, ret, channel->ch_id, OBMF_CHCFG_NAME,
+			obmf_config_error_record(err, ret, channel->ch_id,
+						 offsetof(struct obmf_chcfg_hdr_wire, name),
 						 OBMF_CFG_OP_WRITE_CONFIG, obmf_status,
 						 &name_error_meta);
 			return ret;
@@ -488,7 +500,7 @@ static int write_one_channel(struct obmf_usb_ctx *ctx, struct obmf_channel *chan
 			total_config, max_chunk);
 
 	while (bytes_sent < total_config) {
-		uint32_t offset = OBMF_CHCFG_CONFIG_DATA + (uint32_t)bytes_sent;
+		uint32_t offset = sizeof(struct obmf_chcfg_hdr_wire) + (uint32_t)bytes_sent;
 		size_t chunk_len = 0;
 		unsigned int attempt;
 		struct obmf_config_error_meta write_error_meta = {
@@ -551,19 +563,24 @@ static int write_one_channel(struct obmf_usb_ctx *ctx, struct obmf_channel *chan
 			.ch_name = channel->name,
 		};
 
-		ret = obmf_usb_read_config(ctx, base + OBMF_CHCFG_SPECIFIC_CONTROL, &current, 1,
-					   &obmf_status);
+		ret = obmf_usb_read_config(ctx,
+					   base + offsetof(struct obmf_chcfg_hdr_wire,
+							   specific_control),
+					   &current, 1, &obmf_status);
 		if (!ret) {
 			wanted = (uint8_t)((current & ~OBMF_I2C_CTL_AUTO_BUS_RECOVERY_ENABLE) |
 					   (channel->specific_control &
 					    OBMF_I2C_CTL_AUTO_BUS_RECOVERY_ENABLE));
 			if (wanted != current)
-				ret = obmf_usb_write_config(ctx, base + OBMF_CHCFG_SPECIFIC_CONTROL,
+				ret = obmf_usb_write_config(ctx,
+							    base + offsetof(struct obmf_chcfg_hdr_wire,
+									    specific_control),
 							    &wanted, 1, &obmf_status);
 		}
 		if (ret) {
 			obmf_config_error_record(err, ret, channel->ch_id,
-						 OBMF_CHCFG_SPECIFIC_CONTROL,
+						 offsetof(struct obmf_chcfg_hdr_wire,
+							  specific_control),
 						 OBMF_CFG_OP_WRITE_CHANNEL_CONTROL, obmf_status,
 						 &ctl_error_meta);
 			return ret;
@@ -609,9 +626,11 @@ int obmf_usb_apply_channel(struct obmf_usb_ctx *ctx, const struct obmf_channel *
 	meta.ch_name = ch->name;
 
 	obmf_config_dbg("ch_%u: apply (CHANNEL_CONTROL=0x%04x)\n", ch->ch_id, control);
-	ret = obmf_usb_write_reg16(ctx, base + OBMF_CHCFG_CONTROL, control, &obmf_status);
+	ret = obmf_usb_write_reg16(ctx, base + offsetof(struct obmf_chcfg_hdr_wire, control),
+				   control, &obmf_status);
 	if (ret) {
-		obmf_config_error_record(err, ret, ch->ch_id, OBMF_CHCFG_CONTROL,
+		obmf_config_error_record(err, ret, ch->ch_id,
+					 offsetof(struct obmf_chcfg_hdr_wire, control),
 					 OBMF_CFG_OP_WRITE_CHANNEL_CONTROL, obmf_status, &meta);
 		return ret;
 	}
@@ -624,25 +643,45 @@ int obmf_usb_apply_channel(struct obmf_usb_ctx *ctx, const struct obmf_channel *
 		 * CONFIGURATION_VALID before the new apply has happened, so the status is only
 		 * trusted once APPLY_CONFIGURATION (write-1, self-clearing) has cleared.
 		 */
-		ret = obmf_usb_read_reg16(ctx, base + OBMF_CHCFG_CONTROL, &control, &obmf_status);
+		ret = obmf_usb_read_reg16(ctx, base + offsetof(struct obmf_chcfg_hdr_wire, control),
+					  &control, &obmf_status);
 		if (ret) {
-			obmf_config_error_record(err, ret, ch->ch_id, OBMF_CHCFG_CONTROL,
+			obmf_config_error_record(err, ret, ch->ch_id,
+						 offsetof(struct obmf_chcfg_hdr_wire, control),
 						 OBMF_CFG_OP_APPLY_CHANNEL, obmf_status, &meta);
 			return ret;
 		}
 		if (!(control & OBMF_CHCTL_APPLY)) {
-			ret = obmf_usb_read_reg16(ctx, base + OBMF_CHCFG_STATUS, &status,
-						  &obmf_status);
+			ret = obmf_usb_read_reg16(ctx,
+						  base + offsetof(struct obmf_chcfg_hdr_wire,
+								  status),
+						  &status, &obmf_status);
 			if (ret) {
-				obmf_config_error_record(err, ret, ch->ch_id, OBMF_CHCFG_STATUS,
+				obmf_config_error_record(err, ret, ch->ch_id,
+							 offsetof(struct obmf_chcfg_hdr_wire,
+								  status),
 							 OBMF_CFG_OP_APPLY_CHANNEL, obmf_status,
 							 &meta);
 				return ret;
 			}
 			if (status & OBMF_CHSTAT_ERROR)
 				break;
-			if (status & OBMF_CHSTAT_CONFIG_VALID)
+			if (status & OBMF_CHSTAT_CONFIG_VALID) {
+				if (!!(status & OBMF_CHSTAT_ENABLED) != ch->enabled) {
+					fprintf(stderr,
+						"obmf_config: channel %u: CHANNEL_ENABLED is %s after apply, expected %s\n",
+						ch->ch_id,
+						(status & OBMF_CHSTAT_ENABLED) ? "1" : "0",
+						ch->enabled ? "1" : "0");
+					obmf_config_error_record(err, -EIO, ch->ch_id,
+								 offsetof(struct obmf_chcfg_hdr_wire,
+									  status),
+								 OBMF_CFG_OP_APPLY_CHANNEL,
+								 OBMF_STATUS_NONE, &meta);
+					return -EIO;
+				}
 				return 0;
+			}
 		}
 		poll_delay();
 	} while (monotonic_cntr_ms_gettime() < deadline);
@@ -651,7 +690,8 @@ int obmf_usb_apply_channel(struct obmf_usb_ctx *ctx, const struct obmf_channel *
 		fprintf(stderr,
 			"obmf_config: channel %u: APPLY_CONFIGURATION did not clear before timeout\n",
 			ch->ch_id);
-		obmf_config_error_record(err, -ETIMEDOUT, ch->ch_id, OBMF_CHCFG_CONTROL,
+		obmf_config_error_record(err, -ETIMEDOUT, ch->ch_id,
+					 offsetof(struct obmf_chcfg_hdr_wire, control),
 					 OBMF_CFG_OP_APPLY_CHANNEL, OBMF_STATUS_NONE, &meta);
 		return -ETIMEDOUT;
 	}
@@ -660,8 +700,8 @@ int obmf_usb_apply_channel(struct obmf_usb_ctx *ctx, const struct obmf_channel *
 	fprintf(stderr, "obmf_config: channel %u: configuration %s (health: %s)\n", ch->ch_id,
 		(status & OBMF_CHSTAT_ERROR) ? "rejected" : "not valid before timeout",
 		obmf_health_str((uint8_t)status));
-	obmf_config_error_record(err, ret, ch->ch_id, OBMF_CHCFG_STATUS, OBMF_CFG_OP_APPLY_CHANNEL,
-				 OBMF_STATUS_NONE, &meta);
+	obmf_config_error_record(err, ret, ch->ch_id, offsetof(struct obmf_chcfg_hdr_wire, status),
+				 OBMF_CFG_OP_APPLY_CHANNEL, OBMF_STATUS_NONE, &meta);
 	if (err)
 		err->health_status = status & OBMF_CHSTAT_HEALTH_MASK;
 	return ret;
@@ -688,9 +728,11 @@ int obmf_usb_apply_ch0(struct obmf_usb_ctx *ctx, struct obmf_config_error *err)
 		return -EINVAL;
 
 	obmf_config_dbg("ch_0: apply (CONFIG_CONTROL=0x%04x)\n", control);
-	ret = obmf_usb_write_reg16(ctx, OBMF_CH0_CONFIG_CONTROL, control, &obmf_status);
+	ret = obmf_usb_write_reg16(ctx, offsetof(struct obmf_ch0_regs_wire, config_control),
+				   control, &obmf_status);
 	if (ret) {
-		obmf_config_error_record(err, ret, OBMF_CH0_ID, OBMF_CH0_CONFIG_CONTROL,
+		obmf_config_error_record(err, ret, OBMF_CH0_ID,
+					 offsetof(struct obmf_ch0_regs_wire, config_control),
 					 OBMF_CFG_OP_APPLY_CHANNEL, obmf_status, &meta);
 		return ret;
 	}
@@ -699,9 +741,12 @@ int obmf_usb_apply_ch0(struct obmf_usb_ctx *ctx, struct obmf_config_error *err)
 	do {
 		/* CONFIGURATION_VALID is only trusted once the self-clearing apply bit has cleared.
 		 */
-		ret = obmf_usb_read_reg16(ctx, OBMF_CH0_CONFIG_CONTROL, &control, &obmf_status);
+		ret = obmf_usb_read_reg16(ctx, offsetof(struct obmf_ch0_regs_wire, config_control),
+					  &control, &obmf_status);
 		if (ret) {
-			obmf_config_error_record(err, ret, OBMF_CH0_ID, OBMF_CH0_CONFIG_CONTROL,
+			obmf_config_error_record(err, ret, OBMF_CH0_ID,
+						 offsetof(struct obmf_ch0_regs_wire,
+							  config_control),
 						 OBMF_CFG_OP_APPLY_CHANNEL, obmf_status, &meta);
 			return ret;
 		}
@@ -709,7 +754,8 @@ int obmf_usb_apply_ch0(struct obmf_usb_ctx *ctx, struct obmf_config_error *err)
 			ret = obmf_usb_read_config_status(ctx, &status, &obmf_status);
 			if (ret) {
 				obmf_config_error_record(err, ret, OBMF_CH0_ID,
-							 OBMF_CH0_CONFIG_STATUS,
+							 offsetof(struct obmf_ch0_regs_wire,
+								  config_status),
 							 OBMF_CFG_OP_APPLY_CHANNEL, obmf_status,
 							 &meta);
 				return ret;
@@ -725,7 +771,8 @@ int obmf_usb_apply_ch0(struct obmf_usb_ctx *ctx, struct obmf_config_error *err)
 			"obmf_config: channel 0: APPLY_CONFIGURATION did not clear before timeout\n");
 	else
 		fprintf(stderr, "obmf_config: channel 0: configuration not valid before timeout\n");
-	obmf_config_error_record(err, -ETIMEDOUT, OBMF_CH0_ID, OBMF_CH0_CONFIG_STATUS,
+	obmf_config_error_record(err, -ETIMEDOUT, OBMF_CH0_ID,
+				 offsetof(struct obmf_ch0_regs_wire, config_status),
 				 OBMF_CFG_OP_APPLY_CHANNEL, OBMF_STATUS_NONE, &meta);
 	return -ETIMEDOUT;
 }
@@ -771,19 +818,22 @@ int obmf_usb_commit_lock(struct obmf_usb_ctx *ctx, const struct obmf_config *cfg
 
 	ret = obmf_usb_read_config_status(ctx, &config_status, &obmf_status);
 	if (ret) {
-		obmf_config_error_record(err, ret, OBMF_CH0_ID, OBMF_CH0_CONFIG_STATUS,
+		obmf_config_error_record(err, ret, OBMF_CH0_ID,
+					 offsetof(struct obmf_ch0_regs_wire, config_status),
 					 OBMF_CFG_OP_READ_CONFIG_STATUS, obmf_status, NULL);
 		return ret;
 	}
 	if (config_status & OBMF_CFGSTAT_LOCKED) {
 		fprintf(stderr, "obmf_config: device config is already locked\n");
-		obmf_config_error_record(err, -EPERM, OBMF_CH0_ID, OBMF_CH0_CONFIG_STATUS,
+		obmf_config_error_record(err, -EPERM, OBMF_CH0_ID,
+					 offsetof(struct obmf_ch0_regs_wire, config_status),
 					 OBMF_CFG_OP_COMMIT_LOCK, OBMF_STATUS_NONE, NULL);
 		return -EPERM;
 	}
 	if (!(config_status & OBMF_CFGSTAT_LOCK_SUPPORTED)) {
 		fprintf(stderr, "obmf_config: device does not support configuration locking\n");
-		obmf_config_error_record(err, -EOPNOTSUPP, OBMF_CH0_ID, OBMF_CH0_CONFIG_STATUS,
+		obmf_config_error_record(err, -EOPNOTSUPP, OBMF_CH0_ID,
+					 offsetof(struct obmf_ch0_regs_wire, config_status),
 					 OBMF_CFG_OP_COMMIT_LOCK, OBMF_STATUS_NONE, NULL);
 		return -EOPNOTSUPP;
 	}
@@ -800,13 +850,18 @@ int obmf_usb_commit_lock(struct obmf_usb_ctx *ctx, const struct obmf_config *cfg
 			continue;
 
 		obmf_config_dbg("ch_%u: selecting for lock\n", channel_id);
-		/* Exact value, never read-modify-write: RUNTIME_CONFIG_DISABLE stays 0. */
-		control = (uint16_t)((channel->enabled ? OBMF_CHCTL_ENABLE : 0) |
-				     OBMF_CHCTL_LOCK_REQUEST);
-		ret = obmf_usb_write_reg16(ctx, channel->cfg_space_offset + OBMF_CHCFG_CONTROL,
+		/*
+		 * Exact value, never read-modify-write. CHANNEL_ENABLE is an apply option, not a
+		 * level, so it is not repeated here; RUNTIME_CONFIG_DISABLE stays 0.
+		 */
+		control = OBMF_CHCTL_LOCK_REQUEST;
+		ret = obmf_usb_write_reg16(ctx,
+					   channel->cfg_space_offset +
+						   offsetof(struct obmf_chcfg_hdr_wire, control),
 					   control, &obmf_status);
 		if (ret) {
-			obmf_config_error_record(err, ret, (uint8_t)channel_id, OBMF_CHCFG_CONTROL,
+			obmf_config_error_record(err, ret, (uint8_t)channel_id,
+						 offsetof(struct obmf_chcfg_hdr_wire, control),
 						 OBMF_CFG_OP_SELECT_LOCK, obmf_status, &meta);
 			return ret;
 		}
@@ -815,20 +870,23 @@ int obmf_usb_commit_lock(struct obmf_usb_ctx *ctx, const struct obmf_config *cfg
 	/* Channel 0 is selected only when device.lock_request is set. Select, then commit. */
 	if (cfg->device.lock_request) {
 		obmf_config_dbg("ch_0: selecting for lock\n");
-		ret = obmf_usb_write_reg16(ctx, OBMF_CH0_CONFIG_CONTROL, OBMF_CFGCTL_LOCK_REQUEST,
-					   &obmf_status);
+		ret = obmf_usb_write_reg16(ctx, offsetof(struct obmf_ch0_regs_wire, config_control),
+					   OBMF_CFGCTL_LOCK_REQUEST, &obmf_status);
 		if (ret) {
-			obmf_config_error_record(err, ret, OBMF_CH0_ID, OBMF_CH0_CONFIG_CONTROL,
+			obmf_config_error_record(err, ret, OBMF_CH0_ID,
+						 offsetof(struct obmf_ch0_regs_wire,
+							  config_control),
 						 OBMF_CFG_OP_SELECT_LOCK, obmf_status, NULL);
 			return ret;
 		}
 	}
 
 	obmf_config_dbg("commit_lock: global commit for %u selected item(s)\n", selected);
-	ret = obmf_usb_write_reg16(ctx, OBMF_CH0_CONFIG_CONTROL, OBMF_CFGCTL_LOCK_COMMIT,
-				   &obmf_status);
+	ret = obmf_usb_write_reg16(ctx, offsetof(struct obmf_ch0_regs_wire, config_control),
+				   OBMF_CFGCTL_LOCK_COMMIT, &obmf_status);
 	if (ret) {
-		obmf_config_error_record(err, ret, OBMF_CH0_ID, OBMF_CH0_CONFIG_CONTROL,
+		obmf_config_error_record(err, ret, OBMF_CH0_ID,
+					 offsetof(struct obmf_ch0_regs_wire, config_control),
 					 OBMF_CFG_OP_COMMIT_LOCK, obmf_status, NULL);
 		return ret;
 	}
@@ -839,9 +897,12 @@ int obmf_usb_commit_lock(struct obmf_usb_ctx *ctx, const struct obmf_config *cfg
 	 */
 	deadline = monotonic_cntr_ms_gettime() + OBMF_APPLY_TIMEOUT_MS;
 	do {
-		ret = obmf_usb_read_reg16(ctx, OBMF_CH0_CONFIG_CONTROL, &control, &obmf_status);
+		ret = obmf_usb_read_reg16(ctx, offsetof(struct obmf_ch0_regs_wire, config_control),
+					  &control, &obmf_status);
 		if (ret) {
-			obmf_config_error_record(err, ret, OBMF_CH0_ID, OBMF_CH0_CONFIG_CONTROL,
+			obmf_config_error_record(err, ret, OBMF_CH0_ID,
+						 offsetof(struct obmf_ch0_regs_wire,
+							  config_control),
 						 OBMF_CFG_OP_COMMIT_LOCK, obmf_status, NULL);
 			return ret;
 		}
@@ -852,7 +913,8 @@ int obmf_usb_commit_lock(struct obmf_usb_ctx *ctx, const struct obmf_config *cfg
 	if (control & OBMF_CFGCTL_LOCK_COMMIT) {
 		fprintf(stderr,
 			"obmf_config: MANUF_CONFIG_LOCK_COMMIT did not clear before timeout\n");
-		obmf_config_error_record(err, -ETIMEDOUT, OBMF_CH0_ID, OBMF_CH0_CONFIG_CONTROL,
+		obmf_config_error_record(err, -ETIMEDOUT, OBMF_CH0_ID,
+					 offsetof(struct obmf_ch0_regs_wire, config_control),
 					 OBMF_CFG_OP_COMMIT_LOCK, OBMF_STATUS_NONE, NULL);
 		return -ETIMEDOUT;
 	}
@@ -866,7 +928,8 @@ int obmf_usb_commit_lock(struct obmf_usb_ctx *ctx, const struct obmf_config *cfg
 			obmf_status = OBMF_STATUS_NONE;
 		}
 		if (ret) {
-			obmf_config_error_record(err, ret, OBMF_CH0_ID, OBMF_CH0_CONFIG_STATUS,
+			obmf_config_error_record(err, ret, OBMF_CH0_ID,
+						 offsetof(struct obmf_ch0_regs_wire, config_status),
 						 OBMF_CFG_OP_COMMIT_LOCK, obmf_status, NULL);
 			return ret;
 		}
@@ -883,7 +946,9 @@ int obmf_usb_commit_lock(struct obmf_usb_ctx *ctx, const struct obmf_config *cfg
 		if (!channel->present || !channel->lock_request)
 			continue;
 
-		ret = obmf_usb_read_reg16(ctx, channel->cfg_space_offset + OBMF_CHCFG_STATUS,
+		ret = obmf_usb_read_reg16(ctx,
+					  channel->cfg_space_offset +
+						  offsetof(struct obmf_chcfg_hdr_wire, status),
 					  &chstat, &obmf_status);
 		if (!ret && !(chstat & OBMF_CHSTAT_CONFIG_LOCKED)) {
 			fprintf(stderr, "obmf_config: channel %u: not reported as locked\n",
@@ -892,7 +957,8 @@ int obmf_usb_commit_lock(struct obmf_usb_ctx *ctx, const struct obmf_config *cfg
 			obmf_status = OBMF_STATUS_NONE;
 		}
 		if (ret) {
-			obmf_config_error_record(err, ret, (uint8_t)channel_id, OBMF_CHCFG_STATUS,
+			obmf_config_error_record(err, ret, (uint8_t)channel_id,
+						 offsetof(struct obmf_chcfg_hdr_wire, status),
 						 OBMF_CFG_OP_COMMIT_LOCK, obmf_status, &meta);
 			return ret;
 		}
@@ -939,7 +1005,8 @@ static int check_channel_on_device(struct obmf_usb_ctx *ctx, struct obmf_channel
 		fprintf(stderr, "obmf_config: channel %u: device type is %s, YAML says %s\n",
 			channel->ch_id, obmf_channel_type_str(hdr.type),
 			obmf_channel_type_str(channel->ch_type));
-		obmf_config_error_record(err, -EINVAL, channel->ch_id, OBMF_CHCFG_TYPE,
+		obmf_config_error_record(err, -EINVAL, channel->ch_id,
+					 offsetof(struct obmf_chcfg_hdr_wire, type),
 					 OBMF_CFG_OP_WRITE_CONFIG, OBMF_STATUS_NONE, &meta);
 		return -EINVAL;
 	}
@@ -959,7 +1026,8 @@ static int check_channel_on_device(struct obmf_usb_ctx *ctx, struct obmf_channel
 			fprintf(stderr,
 				"obmf_config: channel %u: device CONFIG_SIZE is %u, YAML provides %zu bytes\n",
 				channel->ch_id, obmf_le32(hdr.config_size), channel->config_len);
-		obmf_config_error_record(err, -EINVAL, channel->ch_id, OBMF_CHCFG_CONFIG_SIZE,
+		obmf_config_error_record(err, -EINVAL, channel->ch_id,
+					 offsetof(struct obmf_chcfg_hdr_wire, config_size),
 					 OBMF_CFG_OP_WRITE_CONFIG, OBMF_STATUS_NONE, &meta);
 		return -EINVAL;
 	}
@@ -1031,7 +1099,8 @@ int obmf_usb_write_all_channels(struct obmf_usb_ctx *ctx, struct obmf_config *cf
 	if (device.config_status & OBMF_CFGSTAT_LOCKED) {
 		if (cfg->commit_lock) {
 			fprintf(stderr, "obmf_config: device config is locked; cannot commit\n");
-			obmf_config_error_record(err, -EPERM, OBMF_CH0_ID, OBMF_CH0_CONFIG_STATUS,
+			obmf_config_error_record(err, -EPERM, OBMF_CH0_ID,
+						 offsetof(struct obmf_ch0_regs_wire, config_status),
 						 OBMF_CFG_OP_READ_CONFIG_STATUS, OBMF_STATUS_NONE,
 						 NULL);
 			return -EPERM;
@@ -1041,7 +1110,8 @@ int obmf_usb_write_all_channels(struct obmf_usb_ctx *ctx, struct obmf_config *cf
 	}
 	if (cfg->commit_lock && !(device.config_status & OBMF_CFGSTAT_LOCK_SUPPORTED)) {
 		fprintf(stderr, "obmf_config: device does not support configuration locking\n");
-		obmf_config_error_record(err, -EOPNOTSUPP, OBMF_CH0_ID, OBMF_CH0_CONFIG_STATUS,
+		obmf_config_error_record(err, -EOPNOTSUPP, OBMF_CH0_ID,
+					 offsetof(struct obmf_ch0_regs_wire, config_status),
 					 OBMF_CFG_OP_READ_CONFIG_STATUS, OBMF_STATUS_NONE, NULL);
 		return -EOPNOTSUPP;
 	}
@@ -1051,9 +1121,11 @@ int obmf_usb_write_all_channels(struct obmf_usb_ctx *ctx, struct obmf_config *cf
 	 * It self-clears on apply and reset, and the device ignores it when locking is unsupported
 	 * or the config is already locked.
 	 */
-	ret = obmf_usb_read_reg16(ctx, OBMF_CH0_CONFIG_CONTROL, &config_control, &obmf_status);
+	ret = obmf_usb_read_reg16(ctx, offsetof(struct obmf_ch0_regs_wire, config_control),
+				  &config_control, &obmf_status);
 	if (ret) {
-		obmf_config_error_record(err, ret, OBMF_CH0_ID, OBMF_CH0_CONFIG_CONTROL,
+		obmf_config_error_record(err, ret, OBMF_CH0_ID,
+					 offsetof(struct obmf_ch0_regs_wire, config_control),
 					 OBMF_CFG_OP_READ_CONFIG_STATUS, obmf_status, NULL);
 		return ret;
 	}
@@ -1062,7 +1134,8 @@ int obmf_usb_write_all_channels(struct obmf_usb_ctx *ctx, struct obmf_config *cf
 	    !(device.config_status & OBMF_CFGSTAT_LOCKED)) {
 		fprintf(stderr,
 			"obmf_config: MANUF_PERSIST_ON_APPLY is set; the next apply would save to non-volatile memory. Reset the device and retry\n");
-		obmf_config_error_record(err, -EBUSY, OBMF_CH0_ID, OBMF_CH0_CONFIG_CONTROL,
+		obmf_config_error_record(err, -EBUSY, OBMF_CH0_ID,
+					 offsetof(struct obmf_ch0_regs_wire, config_control),
 					 OBMF_CFG_OP_READ_CONFIG_STATUS, OBMF_STATUS_NONE, NULL);
 		return -EBUSY;
 	}
@@ -1098,7 +1171,8 @@ int obmf_usb_write_all_channels(struct obmf_usb_ctx *ctx, struct obmf_config *cf
 		    !(device.config_status & OBMF_CFGSTAT_RUNTIME_SUPPORTED)) {
 			fprintf(stderr,
 				"obmf_config: Channel 0 is locked and runtime configuration is not supported\n");
-			obmf_config_error_record(err, -EPERM, OBMF_CH0_ID, OBMF_CH0_DEVICE_NAME,
+			obmf_config_error_record(err, -EPERM, OBMF_CH0_ID,
+						 offsetof(struct obmf_ch0_regs_wire, device_name),
 						 OBMF_CFG_OP_WRITE_CONFIG, OBMF_STATUS_NONE,
 						 &name_error_meta);
 			return -EPERM;
@@ -1107,10 +1181,11 @@ int obmf_usb_write_all_channels(struct obmf_usb_ctx *ctx, struct obmf_config *cf
 		memset(name, 0, sizeof(name));
 		memcpy(name, cfg->device.name, strnlen(cfg->device.name, sizeof(name) - 1));
 		obmf_config_dbg("write_all: writing DEVICE_NAME '%s'\n", cfg->device.name);
-		ret = obmf_usb_write_config(ctx, OBMF_CH0_DEVICE_NAME, (const uint8_t *)name,
-					    sizeof(name), &obmf_status);
+		ret = obmf_usb_write_config(ctx, offsetof(struct obmf_ch0_regs_wire, device_name),
+					    (const uint8_t *)name, sizeof(name), &obmf_status);
 		if (ret) {
-			obmf_config_error_record(err, ret, OBMF_CH0_ID, OBMF_CH0_DEVICE_NAME,
+			obmf_config_error_record(err, ret, OBMF_CH0_ID,
+						 offsetof(struct obmf_ch0_regs_wire, device_name),
 						 OBMF_CFG_OP_WRITE_CONFIG, obmf_status,
 						 &name_error_meta);
 			return ret;

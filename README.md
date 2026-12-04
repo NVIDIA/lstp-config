@@ -5,8 +5,8 @@ configuration over **libusb** as **YAML**, using libyaml:
 
 | Tool | Protocol | Source | Notes |
 |------|----------|--------|-------|
-| `lstp_config_tool` | LSTP: **READ_CONFIG** / **WRITE_CONFIG** ([LSTP Specification 1.0.pdf](LSTP%20Specification%201.0.pdf)) | `src/lstp/` | Built by `make` and `make x86/arm/arm64` |
-| `obmf_config_tool` | OBMF-ICP: register-map access on Channel 0 plus per-channel config (GPIO, Serial, I2C Controller) | `src/obmf/` | Built by `make` and `make obmf-x86/arm/arm64` |
+| `lstp_config_tool` | LSTP: **READ_CONFIG** / **WRITE_CONFIG** ([LSTP Specification 1.0 -- DEC_01_2026.pdf](LSTP%20Specification%201.0%20--%20DEC_01_2026.pdf)) | `src/lstp/` | Built by `make` and `make x86/arm/arm64` |
+| `obmf_config_tool` | OBMF-ICP 1.0.0 with [Errata 1 RC1](obmf-icp-1-0-0_Errata1_RC1.pdf): register-map access on Channel 0 plus per-channel config (GPIO, Serial, I2C Controller) | `src/obmf/` | Built by `make` and `make obmf-x86/arm/arm64` |
 
 Both tools only touch sysfs to temporarily unbind the normal kernel driver (`lstp` or `obmf`) so
 libusb can claim the interface, then restore it on exit if it was bound at start.
@@ -77,10 +77,12 @@ make obmf-arm    # build/obmf_config_tool_ARM_32
 make obmf-arm64  # build/obmf_config_tool_ARM_64
 ```
 
-It targets OBMF-ICP 1.0.0 **with the 27 Nov 2026 errata-1**: 16-bit `CONFIG_STATUS` (0x27) and `CONFIG_CONTROL` (0x29) on Channel 0, `VENDOR_CONFIGURATION_OFFSET` at 0x2C, `CHANNEL_OFFSET` table at 0x30, and a 16-bit `CHANNEL_STATUS` (0x13) / `CHANNEL_CONTROL` (0x15) with `CONFIGURATION_DATA` at 0x24. Devices built to the plain 1.0.0 PDF or to the earlier register map are not supported: for example, a 2-byte I2C config is rejected with a size error, and the older offsets would read the wrong registers.
+It targets OBMF-ICP 1.0.0 **with Errata 1 RC1 (3 Dec 2026)**, a copy of which is in the repository root ([obmf-icp-1-0-0_Errata1_RC1.pdf](obmf-icp-1-0-0_Errata1_RC1.pdf)). The errata changes the base specification's register map, so the tool follows the errata where the two differ. It is a release candidate: when the final errata is published the PDF and the offsets here need to be checked against it. The 2-byte registers sit on even offsets: on Channel 0 a reserved byte at 0x27, then 16-bit `CONFIG_STATUS` (0x28) and `CONFIG_CONTROL` (0x2A), `VENDOR_CONFIGURATION_OFFSET` at 0x2C and the `CHANNEL_OFFSET` table at 0x30. In every channel header a reserved byte at 0x13, then 16-bit `CHANNEL_STATUS` (0x14) and `CHANNEL_CONTROL` (0x16), with `CONFIGURATION_DATA` at 0x24. Each GPIO entry has a reserved byte at 0x27 and the fields after it move up by one. Devices built to the plain 1.0.0 PDF or to an earlier errata register map are not supported: for example, a 2-byte I2C config is rejected with a size error, and the older offsets would read the wrong registers.
+
+`CHANNEL_CONTROL[CHANNEL_ENABLE]` is write-1 and self-clearing after an apply, so the tool reads whether a channel is enabled from `CHANNEL_STATUS[CHANNEL_ENABLED]`.
 
 It uses the same toolchain and options as `lstp_config_tool`. A reference YAML file is
-[src/obmf/sample_obmf_config.yaml](src/obmf/sample_obmf_config.yaml).
+[board_configs/obmf/sample_obmf_all_channels.yaml](board_configs/obmf/sample_obmf_all_channels.yaml).
 
 ## Run (LSTP)
 
@@ -161,17 +163,21 @@ Write path:
 4. Write only the read-write fields, then apply (runtime only):
    - `device.name` is buffered by the device, so it is applied with
      `CONFIG_CONTROL[APPLY_CONFIGURATION]` and checked with `CONFIG_STATUS[CONFIGURATION_VALID]`
-   - each channel is applied with `CHANNEL_CONTROL[APPLY_CONFIGURATION]` and checked with
-     `CHANNEL_STATUS[CONFIGURATION_VALID]`
+   - each channel is applied with `CHANNEL_CONTROL[APPLY_CONFIGURATION]`, together with
+     `CHANNEL_ENABLE` when the channel is to be enabled (it applies only to that apply), and
+     checked with `CHANNEL_STATUS[CONFIGURATION_VALID]` and `CHANNEL_STATUS[CHANNEL_ENABLED]`
    - a locked item is refused unless it reports `RUNTIME_CONFIG_SUPPORTED`; the device would ignore
      the write
 5. Read back and verify (reads return the applied configuration, not the buffered one)
 6. Only when `device.commit_lock: true`: persist and lock. The tool selects Channel 0 (when
-   `device.lock_request: true`) and every channel with `lock_request: true`, then sets `CONFIG_CONTROL[MANUF_CONFIG_LOCK_COMMIT]`, waits
+   `device.lock_request: true`) and every channel with `lock_request: true` (writing only
+   `MANUF_CONFIG_LOCK_REQUEST`), then sets `CONFIG_CONTROL[MANUF_CONFIG_LOCK_COMMIT]`, waits
    for it to clear and checks `CONFIGURATION_LOCKED` on each selected item. This is
    **irreversible**, so the tool asks for confirmation first (skipped with `-y`)
 
-The tool never sets `RUNTIME_CONFIG_DISABLE` or `MANUF_PERSIST_ON_APPLY`.
+The tool never sets `RUNTIME_CONFIG_DISABLE` or `MANUF_PERSIST_ON_APPLY`. Both are write-1 and
+self-clearing in the RC1 errata, so a pending `MANUF_PERSIST_ON_APPLY` goes away on the next apply
+or reset.
 
 Options: `-u`, `-r [FILE]`, `-w FILE`, `-y` (skip the commit confirmation), `-d`, `-h`; see
 `obmf_config_tool --help`. `-r` and `-w` are mutually exclusive.
@@ -223,7 +229,7 @@ Example files in the repo:
 
 ## YAML (OBMF-ICP)
 
-[src/obmf/sample_obmf_config.yaml](src/obmf/sample_obmf_config.yaml) documents every field. In short:
+[board_configs/obmf/sample_obmf_all_channels.yaml](board_configs/obmf/sample_obmf_all_channels.yaml) documents every field. In short:
 
 - Root: `schema_version: 1`, `protocol: obmf-icp`, optional `device:` block, `channels:` keyed 1-255
 - The YAML lists the full space: every GPIO of a channel (set unused ones to `direction: disabled`)
@@ -245,4 +251,4 @@ Example files in the repo:
 | `board_configs/obmf/sample_gpio12_uart.yaml` | 1 GPIO channel (12 GPIOs) + 1 serial (UART) channel |
 | `board_configs/obmf/sample_gpio12_i2c.yaml` | 1 GPIO channel (12 GPIOs) + 1 I2C controller channel |
 | `board_configs/obmf/sample_gpio10_uart_i2c.yaml` | 1 GPIO channel (10 GPIOs) + 1 I2C controller + 1 serial (UART) channel |
-| `src/obmf/sample_obmf_config.yaml` | Fully annotated reference for every field |
+| `board_configs/obmf/sample_obmf_all_channels.yaml` | Fully annotated reference for every field |

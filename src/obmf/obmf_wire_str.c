@@ -594,7 +594,7 @@ int obmf_validate_gpio_entry(const struct obmf_gpio_entry_wire *cfg)
 		return -EINVAL;
 	if (cfg->bias_pull_config > OBMF_GPIO_BIAS_PULL_DOWN)
 		return -EINVAL;
-	if (cfg->reserved[0] != 0 || cfg->reserved[1] != 0 || cfg->reserved[2] != 0)
+	if (cfg->reserved0 != 0 || cfg->reserved1[0] != 0 || cfg->reserved1[1] != 0)
 		return -EINVAL;
 	return 0;
 }
@@ -621,9 +621,9 @@ static const struct field_desc ch0_fields[] = {
 	FIELD("device_id", struct obmf_ch0_regs_wire, device_id),
 	FIELD("device_name", struct obmf_ch0_regs_wire, device_name),
 	FIELD("num_channels", struct obmf_ch0_regs_wire, num_channels),
+	FIELD("reserved", struct obmf_ch0_regs_wire, reserved),
 	FIELD("config_status", struct obmf_ch0_regs_wire, config_status),
 	FIELD("config_control", struct obmf_ch0_regs_wire, config_control),
-	FIELD("reserved", struct obmf_ch0_regs_wire, reserved),
 	FIELD("vendor_cfg_offset", struct obmf_ch0_regs_wire, vendor_cfg_offset),
 };
 
@@ -632,13 +632,14 @@ static const struct field_desc chcfg_hdr_fields[] = {
 	FIELD("channel_number", struct obmf_chcfg_hdr_wire, number),
 	FIELD("channel_name", struct obmf_chcfg_hdr_wire, name),
 	FIELD("device_role", struct obmf_chcfg_hdr_wire, device_role),
+	FIELD("reserved0", struct obmf_chcfg_hdr_wire, reserved0),
 	FIELD("channel_status", struct obmf_chcfg_hdr_wire, status),
 	FIELD("channel_control", struct obmf_chcfg_hdr_wire, control),
 	FIELD("channel_specific_status", struct obmf_chcfg_hdr_wire, specific_status),
 	FIELD("channel_specific_control", struct obmf_chcfg_hdr_wire, specific_control),
 	FIELD("max_request_payload_size", struct obmf_chcfg_hdr_wire, max_req_payload),
 	FIELD("max_response_payload_size", struct obmf_chcfg_hdr_wire, max_resp_payload),
-	FIELD("reserved", struct obmf_chcfg_hdr_wire, reserved),
+	FIELD("reserved1", struct obmf_chcfg_hdr_wire, reserved1),
 	FIELD("config_size", struct obmf_chcfg_hdr_wire, config_size),
 };
 
@@ -654,11 +655,12 @@ static const struct field_desc gpio_entry_fields[] = {
 	FIELD("output_drive", struct obmf_gpio_entry_wire, output_drive),
 	FIELD("output_persist_state", struct obmf_gpio_entry_wire, output_persist_state),
 	FIELD("bias", struct obmf_gpio_entry_wire, bias_pull_config),
+	FIELD("reserved0", struct obmf_gpio_entry_wire, reserved0),
 	FIELD("bias_pull_strength", struct obmf_gpio_entry_wire, bias_pull_strength),
 	FIELD("output_drive_strength_ma", struct obmf_gpio_entry_wire, output_drive_strength),
 	FIELD("slew_rate", struct obmf_gpio_entry_wire, slew_rate),
 	FIELD("input_debounce_us", struct obmf_gpio_entry_wire, input_debounce_time),
-	FIELD("reserved", struct obmf_gpio_entry_wire, reserved),
+	FIELD("reserved1", struct obmf_gpio_entry_wire, reserved1),
 };
 
 static const struct field_desc serial_fields[] = {
@@ -709,8 +711,8 @@ static void describe_ch0_offset(size_t off, char *buf, size_t len)
 
 	if (describe_in_table(buf, len, "", FIELDS(ch0_fields), off))
 		return;
-	if (off >= OBMF_CH0_CHANNEL_OFFSET_BASE) {
-		rel = off - OBMF_CH0_CHANNEL_OFFSET_BASE;
+	if (off >= sizeof(struct obmf_ch0_regs_wire)) {
+		rel = off - sizeof(struct obmf_ch0_regs_wire);
 		snprintf(buf, len, "channel_offset[%zu] byte %zu", rel / 4 + 1, rel % 4);
 		return;
 	}
@@ -748,13 +750,13 @@ void obmf_describe_config_offset(uint8_t ch_type, size_t off, char *buf, size_t 
 		return;
 	}
 
-	if (off < OBMF_CHCFG_CONFIG_DATA) {
+	if (off < sizeof(struct obmf_chcfg_hdr_wire)) {
 		if (!describe_in_table(buf, len, "", FIELDS(chcfg_hdr_fields), off))
 			snprintf(buf, len, "channel header byte %zu", off);
 		return;
 	}
 
-	cfg_off = off - OBMF_CHCFG_CONFIG_DATA;
+	cfg_off = off - sizeof(struct obmf_chcfg_hdr_wire);
 	switch (ch_type) {
 	case OBMF_CH_TYPE_GPIO:
 		describe_gpio_offset(cfg_off, buf, len);

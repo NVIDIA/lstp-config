@@ -12,7 +12,7 @@
 - `src/lstp/yaml_config.c`: strict YAML schema parsing and emission
 - `src/lstp/lstp_config.h`: shared types, wire layouts, and protocol constants
 - `src/obmf/`: OBMF-ICP tool; each file is a port of the same-named `src/lstp/` file (`obmf_usb.c`, `obmf_config_usb.c`, `obmf_yaml_config.c`, `obmf_config.h`, ...) with no code shared with LSTP
-- `board_configs/` and `src/obmf/sample_obmf_config.yaml`: schema examples that must track parser changes
+- `board_configs/`, including `board_configs/obmf/sample_obmf_all_channels.yaml` (the fully annotated OBMF reference): schema examples that must track parser changes
 
 ## Build and checks
 
