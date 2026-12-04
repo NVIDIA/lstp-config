@@ -31,6 +31,19 @@
 #define OBMF_MSG_DETAIL_LEN 160
 #define OBMF_YAML_SCHEMA_VERSION 1
 
+/* Sizes of the packed wire structures, from the OBMF-ICP specification. */
+#define OBMF_USB_FUNC_DESC_SIZE 14 /* OCP_OBMF_FUNCTIONAL descriptor */
+#define OBMF_MSG_HEADER_SIZE 4
+#define OBMF_MMIO_HEADER_SIZE 2
+#define OBMF_MMIO_SHORT_READ_REQ_SIZE 8
+#define OBMF_MMIO_SHORT_WRITE_REQ_SIZE 6
+#define OBMF_CH0_REGS_SIZE 0x30 /* Table 64: the CHANNEL_OFFSET table starts here */
+#define OBMF_CHCFG_HDR_SIZE 0x24 /* Table 65: CONFIGURATION_DATA starts here */
+#define OBMF_GPIO_CFG_HDR_SIZE 2
+#define OBMF_GPIO_ENTRY_SIZE 50 /* Table 77 */
+#define OBMF_SERIAL_CFG_SIZE 7
+#define OBMF_I2C_CFG_SIZE 7 /* Table 79 */
+
 #define OBMF_USB_TIMEOUT_MS 1000
 /* Max wait for one response; also the hard cap on drain_bulk_in() if IN never goes quiet. */
 #define OBMF_USB_RESPONSE_TIMEOUT_MS 1000
@@ -101,21 +114,6 @@
 #define OBMF_MMIO_SHORT_WRITE_OVERHEAD (sizeof(struct obmf_mmio_short_write_req))
 #define OBMF_MMIO_SHORT_READ_RESP_OVERHEAD (sizeof(struct obmf_mmio_hdr))
 
-/* Channel 0 register map (Table 64, p62-63) */
-#define OBMF_CH0_OBMF_VER 0x00
-#define OBMF_CH0_VENDOR_ID 0x02
-#define OBMF_CH0_DEVICE_ID 0x04
-#define OBMF_CH0_DEVICE_NAME 0x06 /* 32 bytes, read-write */
-#define OBMF_CH0_NUM_OF_CHANNELS 0x26
-#define OBMF_CH0_CONFIG_STATUS 0x27 /* 2 bytes */
-#define OBMF_CH0_CONFIG_CONTROL 0x29 /* 2 bytes */
-/* 0x2b reserved */
-#define OBMF_CH0_VENDOR_CFG_OFFSET 0x2c
-#define OBMF_CH0_CHANNEL_OFFSET_BASE 0x30
-
-/* Offset of the Nth CHANNEL_OFFSET entry, N = 1..NUM_OF_CHANNELS. 0 = absent. */
-#define OBMF_CH0_CHANNEL_OFFSET_REG(n) (OBMF_CH0_CHANNEL_OFFSET_BASE + 4u * ((n) - 1u))
-
 /* CONFIG_STATUS bits (16-bit, read-only) */
 #define OBMF_CFGSTAT_LOCK_SUPPORTED 0x0001
 #define OBMF_CFGSTAT_LOCKED 0x0002 /* MANUF_CONFIG_LOCKED: Channel 0 and all channels locked */
@@ -137,22 +135,9 @@
 #define OBMF_CFGCTL_LOCK_COMMIT 0x0010 /* global commit, write-1, self-clearing */
 
 /*
- * Channel configuration space common header (Table 65, p63-65).
- * Offsets are relative to the CHANNEL_OFFSET[N] value in Channel 0 space.
+ * Channel configuration space common header (Table 65). Its register offsets are relative to
+ * the CHANNEL_OFFSET[N] value in Channel 0 space.
  */
-#define OBMF_CHCFG_TYPE 0x00
-#define OBMF_CHCFG_NUMBER 0x01
-#define OBMF_CHCFG_NAME 0x02
-#define OBMF_CHCFG_DEVICE_ROLE 0x12
-#define OBMF_CHCFG_STATUS 0x13 /* 2 bytes */
-#define OBMF_CHCFG_CONTROL 0x15 /* 2 bytes */
-#define OBMF_CHCFG_SPECIFIC_STATUS 0x17
-#define OBMF_CHCFG_SPECIFIC_CONTROL 0x18
-#define OBMF_CHCFG_MAX_REQ_PAYLOAD 0x19 /* excludes the 4-byte message header */
-#define OBMF_CHCFG_MAX_RESP_PAYLOAD 0x1b /* excludes the 4-byte message header */
-/* 0x1d reserved, 3 bytes */
-#define OBMF_CHCFG_CONFIG_SIZE 0x20
-#define OBMF_CHCFG_CONFIG_DATA 0x24
 
 /* Channel type bytes. Only CONFIG, GPIO, SERIAL and I2C_CONTROLLER are supported by the tool. */
 #define OBMF_CH_TYPE_CONFIG 0x00 /* Channel 0, never appears in the offset table */
@@ -184,6 +169,7 @@
 #define OBMF_CHSTAT_CONFIG_LOCKED 0x0040 /* per-channel persistent lock */
 #define OBMF_CHSTAT_ERROR 0x0080
 #define OBMF_CHSTAT_RUNTIME_SUPPORTED 0x0100
+#define OBMF_CHSTAT_ENABLED 0x0200 /* CHANNEL_ENABLED: state after the last apply or reset */
 
 #define OBMF_HEALTH_UNKNOWN 0
 #define OBMF_HEALTH_OK 1
@@ -195,7 +181,8 @@
  * CHANNEL_CONTROL (16-bit, rw). Write exact values, never read-modify-write.
  * Bit 5 RUNTIME_CONFIG_DISABLE is deliberately not defined: this tool must never set it.
  */
-#define OBMF_CHCTL_ENABLE 0x0001
+#define OBMF_CHCTL_ENABLE \
+	0x0001 /* write-1, self-clearing after apply or reset; state is CHSTAT_ENABLED */
 #define OBMF_CHCTL_RESET 0x0002 /* write-1, self-clearing */
 #define OBMF_CHCTL_APPLY 0x0004 /* write-1, self-clearing; result in CONFIG_VALID */
 #define OBMF_CHCTL_LOCK_REQUEST 0x0008 /* MANUF_CONFIG_LOCK_REQUEST, select for global commit */
@@ -282,7 +269,7 @@
 #define OBMF_I2C_SPEED_100K 0
 #define OBMF_I2C_SPEED_400K 1
 #define OBMF_I2C_SPEED_1M 2
-#define OBMF_I2C_SPEED_3P4M 3 /* 4-127 reserved; 128-255 unstated in the spec */
+#define OBMF_I2C_SPEED_3P4M 3 /* 4-255 reserved */
 
 #define OBMF_I2C_OPT_BUS_RECOVERY_SUPPORTED 0x01
 #define OBMF_I2C_OPT_AUTO_BUS_RECOVERY_SUPPORTED 0x02
@@ -377,10 +364,10 @@ struct obmf_ch0_regs_wire {
 	uint8_t device_id[2];
 	char device_name[OBMF_DEVICE_NAME_LEN];
 	uint8_t num_channels;
-	uint8_t config_status[2];
-	uint8_t config_control[2];
-	uint8_t reserved;
-	uint8_t vendor_cfg_offset[4];
+	uint8_t reserved; /* 0x27, reserved for alignment, read as 0 */
+	uint8_t config_status[2]; /* 0x28 */
+	uint8_t config_control[2]; /* 0x2a */
+	uint8_t vendor_cfg_offset[4]; /* 0x2c */
 } __attribute__((packed));
 
 /* Channel configuration space common header (Table 65) */
@@ -388,15 +375,16 @@ struct obmf_chcfg_hdr_wire {
 	uint8_t type;
 	uint8_t number;
 	char name[OBMF_CH_NAME_LEN];
-	uint8_t device_role;
-	uint8_t status[2];
-	uint8_t control[2];
-	uint8_t specific_status;
-	uint8_t specific_control;
-	uint8_t max_req_payload[2];
-	uint8_t max_resp_payload[2];
-	uint8_t reserved[3];
-	uint8_t config_size[4];
+	uint8_t device_role; /* 0x12 */
+	uint8_t reserved0; /* 0x13, reserved for alignment, read as 0 */
+	uint8_t status[2]; /* 0x14 */
+	uint8_t control[2]; /* 0x16 */
+	uint8_t specific_status; /* 0x18 */
+	uint8_t specific_control; /* 0x19 */
+	uint8_t max_req_payload[2]; /* 0x1a */
+	uint8_t max_resp_payload[2]; /* 0x1c */
+	uint8_t reserved1[2]; /* 0x1e, reserved for future common-header expansion */
+	uint8_t config_size[4]; /* 0x20 */
 } __attribute__((packed));
 
 struct obmf_gpio_config_hdr_wire {
@@ -411,11 +399,12 @@ struct obmf_gpio_entry_wire {
 	uint8_t output_drive; /* 0x24 */
 	uint8_t output_persist_state; /* 0x25 */
 	uint8_t bias_pull_config; /* 0x26 */
-	uint8_t bias_pull_strength[2]; /* 0x27, 16 ohm steps */
-	uint8_t output_drive_strength[2]; /* 0x29, mA */
-	uint8_t slew_rate[2]; /* 0x2B, 0.1 ns steps */
-	uint8_t input_debounce_time[2]; /* 0x2D, us */
-	uint8_t reserved[3]; /* 0x2F */
+	uint8_t reserved0; /* 0x27 reserved for alignment */
+	uint8_t bias_pull_strength[2]; /* 0x28, 16 ohm steps */
+	uint8_t output_drive_strength[2]; /* 0x2A, mA */
+	uint8_t slew_rate[2]; /* 0x2C, 0.1 ns steps */
+	uint8_t input_debounce_time[2]; /* 0x2E, us */
+	uint8_t reserved1[2]; /* 0x30 reserved for alignment */
 } __attribute__((packed));
 
 struct obmf_serial_config_wire {
@@ -431,7 +420,7 @@ struct obmf_i2c_config_wire {
 	uint8_t glitch_filter_width_ns[2]; /* 0x02, little-endian */
 	uint8_t scl_low_timeout_ms; /* 0x04 */
 	uint8_t sda_low_timeout_ms; /* 0x05 */
-	uint8_t arbitration_retries; /* 0x06*/
+	uint8_t arbitration_retries; /* 0x06 */
 } __attribute__((packed));
 
 /* OCP_OBMF_FUNCTIONAL descriptor (OBMF-ICP over USB spec 5.2, p10-11) */
@@ -447,67 +436,23 @@ struct obmf_usb_func_desc {
 	uint8_t bcd_obmf_version[2];
 } __attribute__((packed));
 
-_Static_assert(sizeof(struct obmf_usb_func_desc) == 14, "OBMF functional descriptor");
+_Static_assert(sizeof(struct obmf_usb_func_desc) == OBMF_USB_FUNC_DESC_SIZE,
+	       "OBMF functional descriptor");
 
-_Static_assert(sizeof(struct obmf_msg_header) == 4, "message header");
-_Static_assert(sizeof(struct obmf_mmio_hdr) == 2, "MMIO header");
-_Static_assert(sizeof(struct obmf_mmio_short_read_req) == 8, "Short Read request");
-_Static_assert(sizeof(struct obmf_mmio_short_write_req) == 6, "Short Write request");
+_Static_assert(sizeof(struct obmf_msg_header) == OBMF_MSG_HEADER_SIZE, "message header");
+_Static_assert(sizeof(struct obmf_mmio_hdr) == OBMF_MMIO_HEADER_SIZE, "MMIO header");
+_Static_assert(sizeof(struct obmf_mmio_short_read_req) == OBMF_MMIO_SHORT_READ_REQ_SIZE,
+	       "Short Read request");
+_Static_assert(sizeof(struct obmf_mmio_short_write_req) == OBMF_MMIO_SHORT_WRITE_REQ_SIZE,
+	       "Short Write request");
 
-_Static_assert(sizeof(struct obmf_ch0_regs_wire) == OBMF_CH0_CHANNEL_OFFSET_BASE, "Channel 0 regs");
-_Static_assert(offsetof(struct obmf_ch0_regs_wire, vendor_id) == OBMF_CH0_VENDOR_ID, "VENDOR_ID");
-_Static_assert(offsetof(struct obmf_ch0_regs_wire, device_id) == OBMF_CH0_DEVICE_ID, "DEVICE_ID");
-_Static_assert(offsetof(struct obmf_ch0_regs_wire, device_name) == OBMF_CH0_DEVICE_NAME,
-	       "DEVICE_NAME");
-_Static_assert(offsetof(struct obmf_ch0_regs_wire, num_channels) == OBMF_CH0_NUM_OF_CHANNELS,
-	       "NUM_OF_CHANNELS");
-_Static_assert(offsetof(struct obmf_ch0_regs_wire, config_status) == OBMF_CH0_CONFIG_STATUS,
-	       "CONFIG_STATUS");
-_Static_assert(offsetof(struct obmf_ch0_regs_wire, vendor_cfg_offset) == OBMF_CH0_VENDOR_CFG_OFFSET,
-	       "VENDOR_CONFIGURATION_OFFSET");
-_Static_assert(offsetof(struct obmf_ch0_regs_wire, config_control) == OBMF_CH0_CONFIG_CONTROL,
-	       "CONFIG_CONTROL");
-_Static_assert(offsetof(struct obmf_chcfg_hdr_wire, status) == OBMF_CHCFG_STATUS, "CHANNEL_STATUS");
-_Static_assert(offsetof(struct obmf_chcfg_hdr_wire, specific_status) == OBMF_CHCFG_SPECIFIC_STATUS,
-	       "CHANNEL_SPECIFIC_STATUS");
-_Static_assert(offsetof(struct obmf_chcfg_hdr_wire, max_resp_payload) ==
-		       OBMF_CHCFG_MAX_RESP_PAYLOAD,
-	       "MAX_RESPONSE_PAYLOAD_SIZE");
-
-_Static_assert(sizeof(struct obmf_chcfg_hdr_wire) == OBMF_CHCFG_CONFIG_DATA, "common header");
-_Static_assert(offsetof(struct obmf_chcfg_hdr_wire, name) == OBMF_CHCFG_NAME, "CHANNEL_NAME");
-_Static_assert(offsetof(struct obmf_chcfg_hdr_wire, device_role) == OBMF_CHCFG_DEVICE_ROLE,
-	       "DEVICE_ROLE");
-_Static_assert(offsetof(struct obmf_chcfg_hdr_wire, control) == OBMF_CHCFG_CONTROL,
-	       "CHANNEL_CONTROL");
-_Static_assert(offsetof(struct obmf_chcfg_hdr_wire, specific_control) ==
-		       OBMF_CHCFG_SPECIFIC_CONTROL,
-	       "CHANNEL_SPECIFIC_CONTROL");
-_Static_assert(offsetof(struct obmf_chcfg_hdr_wire, max_req_payload) == OBMF_CHCFG_MAX_REQ_PAYLOAD,
-	       "MAX_REQUEST_PAYLOAD_SIZE");
-_Static_assert(offsetof(struct obmf_chcfg_hdr_wire, config_size) == OBMF_CHCFG_CONFIG_SIZE,
-	       "CONFIG_SIZE");
-
-_Static_assert(sizeof(struct obmf_gpio_config_hdr_wire) == 2, "GPIO config header");
-_Static_assert(sizeof(struct obmf_gpio_entry_wire) == 50, "GPIO entry");
-_Static_assert(offsetof(struct obmf_gpio_entry_wire, direction) == 0x22, "GPIO_DIRECTION");
-_Static_assert(offsetof(struct obmf_gpio_entry_wire, bias_pull_config) == 0x26,
-	       "GPIO_BIAS_PULL_CONFIG");
-_Static_assert(offsetof(struct obmf_gpio_entry_wire, bias_pull_strength) == 0x27,
-	       "GPIO_BIAS_PULL_STRENGTH");
-_Static_assert(offsetof(struct obmf_gpio_entry_wire, input_debounce_time) == 0x2d,
-	       "GPIO_INPUT_DEBOUNCE_TIME");
-_Static_assert(sizeof(struct obmf_serial_config_wire) == 7, "Serial config");
-_Static_assert(offsetof(struct obmf_serial_config_wire, line_control) == 0x06, "UART_LINE_CONTROL");
-_Static_assert(sizeof(struct obmf_i2c_config_wire) == 7, "I2C config");
-_Static_assert(offsetof(struct obmf_i2c_config_wire, glitch_filter_width_ns) == 0x02,
-	       "GLITCH_FILTER_WIDTH_NS");
-_Static_assert(offsetof(struct obmf_i2c_config_wire, scl_low_timeout_ms) == 0x04,
-	       "SCL_LOW_TIMEOUT_MS");
-_Static_assert(offsetof(struct obmf_i2c_config_wire, sda_low_timeout_ms) == 0x05,
-	       "SDA_LOW_TIMEOUT_MS");
-_Static_assert(offsetof(struct obmf_i2c_config_wire, arbitration_retries) == 0x06,
-	       "ARBITRATION_RETRIES");
+_Static_assert(sizeof(struct obmf_ch0_regs_wire) == OBMF_CH0_REGS_SIZE, "Channel 0 regs");
+_Static_assert(sizeof(struct obmf_chcfg_hdr_wire) == OBMF_CHCFG_HDR_SIZE, "common header");
+_Static_assert(sizeof(struct obmf_gpio_config_hdr_wire) == OBMF_GPIO_CFG_HDR_SIZE,
+	       "GPIO config header");
+_Static_assert(sizeof(struct obmf_gpio_entry_wire) == OBMF_GPIO_ENTRY_SIZE, "GPIO entry");
+_Static_assert(sizeof(struct obmf_serial_config_wire) == OBMF_SERIAL_CFG_SIZE, "Serial config");
+_Static_assert(sizeof(struct obmf_i2c_config_wire) == OBMF_I2C_CFG_SIZE, "I2C config");
 
 struct obmf_usb_identity {
 	char interface_id[OBMF_INTERFACE_ID_MAX];

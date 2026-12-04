@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 # Device with 1 GPIO channel (12 GPIOs) + 1 I2C controller channel
-# See obmf_config_schema.yaml for the field reference and ../../src/obmf/sample_obmf_config.yaml
-# for a fully annotated example. OBMF-ICP 1.0.0 with Errata 1.
+# See obmf_config_schema.yaml for the field reference and sample_obmf_all_channels.yaml
+# for a fully annotated example. OBMF-ICP 1.0.0 with Errata 1 RC1.
 ---
 schema_version: 1
 protocol: obmf-icp
