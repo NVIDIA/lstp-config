@@ -2,7 +2,7 @@
 
 ## Project
 
-`lstp_config_tool` is a C11 CLI for reading and writing LSTP device configuration over libusb. `obmf_config_tool` is the equivalent for OBMF-ICP devices (GPIO, Serial and I2C Controller channels). Both produce statically linked x86_64, ARMv7 hard-float and ARM64 binaries.
+`lstp_config_tool` is a C11 CLI for reading and writing LSTP device configuration over libusb. `obmf_config_tool` is the equivalent for OBMF-ICP devices (GPIO, Serial and I2C Controller channels, plus optional vendor-defined bytes in the Channel 0 vendor region). Both produce statically linked x86_64, ARMv7 hard-float and ARM64 binaries.
 
 ## Key files
 
@@ -29,6 +29,7 @@
 - Never bypass confirmation for nonvolatile or locked writes without explicit authorization; these operations may consume OTP or permanently lock a device.
 - Validate YAML completely before accessing USB or modifying driver state.
 - OBMF: never set `CONFIG_CONTROL[MANUF_PERSIST_ON_APPLY]` or `RUNTIME_CONFIG_DISABLE`. Write exact control values, never read-modify-write, and refuse a write while a persist-on-apply request would take effect: `MANUF_PERSIST_ON_APPLY` pending, `MANUF_CONFIG_LOCK_SUPPORTED` = 1 and `MANUF_CONFIG_LOCKED` = 0. The spec makes the bit a no-op when locking is unsupported or the device is already locked, so a pending bit does not block writes in those cases.
+- OBMF: `device.vendor_config` is a read-write Channel 0 field like `device.name`. Write it exactly as given (never read-modify-write), only when its `usb_id` equals the connected hub's USB VID:PID (any other hub skips it with an info line, which is not an error; checked in `main()` and again before the first device write), and never leave a failed write buffered: read the old bytes first and write them back on failure. `--read` emits a blind dump (up to 1024 bytes, until the device refuses a read) as the same `vendor_config` block.
 - If the `lstp` driver is unbound, preserve cleanup paths that restore it on exit.
 - Preserve packed wire layouts, explicit little-endian conversions, and static assertions.
 - Keep x86_64 and ARMv7 hard-float builds working.

@@ -98,6 +98,10 @@ const char *obmf_config_op_str(enum obmf_config_op op)
 		return "COMMIT_LOCK";
 	case OBMF_CFG_OP_VALIDATE_CH0:
 		return "VALIDATE_CH0";
+	case OBMF_CFG_OP_WRITE_VENDOR:
+		return "WRITE_VENDOR";
+	case OBMF_CFG_OP_READ_VENDOR:
+		return "READ_VENDOR";
 	default:
 		return "UNKNOWN";
 	}
@@ -411,6 +415,93 @@ uint8_t obmf_parse_i2c_speed(const char *s)
 	return 0xff;
 }
 
+/* Value of one hex digit, or -1. */
+
+static int hex_digit(char c)
+{
+	if (c >= '0' && c <= '9')
+		return c - '0';
+	if (c >= 'a' && c <= 'f')
+		return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F')
+		return c - 'A' + 10;
+	return -1;
+}
+
+/* One half of a USB ID: 0x prefix plus 1-4 hex digits. Advances *s past it. */
+
+static int usb_id_part(const char **s, uint16_t *out)
+{
+	unsigned int value = 0;
+	unsigned int digits = 0;
+	int digit;
+
+	if ((*s)[0] != '0' || ((*s)[1] != 'x' && (*s)[1] != 'X'))
+		return -EINVAL;
+	*s += 2;
+	while ((digit = hex_digit(**s)) >= 0) {
+		if (++digits > 4)
+			return -EINVAL;
+		value = (value << 4) | (unsigned int)digit;
+		(*s)++;
+	}
+	if (!digits)
+		return -EINVAL;
+	*out = (uint16_t)value;
+	return 0;
+}
+
+/* Parse a USB ID "0xVID:0xPID". */
+
+int obmf_parse_usb_id(const char *s, struct obmf_usb_id *out)
+{
+	struct obmf_usb_id id;
+
+	if (!s || !out)
+		return -EINVAL;
+	if (usb_id_part(&s, &id.vid) || *s != ':')
+		return -EINVAL;
+	s++;
+	if (usb_id_part(&s, &id.pid) || *s != '\0')
+		return -EINVAL;
+	*out = id;
+	return 0;
+}
+
+/*
+ * Parse hex bytes: pairs of hex digits, optionally separated by spaces or line breaks ("DE AD BE
+ * EF" or "DEADBEEF"). Returns -EINVAL for a bad or empty string and -ERANGE when it holds more than
+ * max_len bytes.
+ */
+
+int obmf_parse_hex_bytes(const char *s, uint8_t *out, size_t max_len, size_t *out_len)
+{
+	size_t len = 0;
+	int high;
+	int low;
+
+	if (!s || !out || !out_len)
+		return -EINVAL;
+	while (*s) {
+		if (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') {
+			s++;
+			continue;
+		}
+		high = hex_digit(s[0]);
+		low = high < 0 ? -1 : hex_digit(s[1]);
+		if (high < 0 || low < 0)
+			return -EINVAL;
+		if (len == max_len)
+			return -ERANGE;
+		out[len++] = (uint8_t)((high << 4) | low);
+		s += 2;
+	}
+	if (!len)
+		return -EINVAL;
+	*out_len = len;
+	return 0;
+}
+
 /* Parse Serial parity into low nibble. */
 
 int obmf_parse_serial_parity_nibble(const char *s, uint8_t *out)
@@ -597,6 +688,27 @@ int obmf_validate_gpio_entry(const struct obmf_gpio_entry_wire *cfg)
 	if (cfg->reserved0 != 0 || cfg->reserved1[0] != 0 || cfg->reserved1[1] != 0)
 		return -EINVAL;
 	return 0;
+}
+
+/* Validate the vendor_config block: 1..OBMF_VENDOR_MAX_BYTES bytes. A block that is not present is
+ * valid. */
+
+int obmf_validate_vendor_config(const struct obmf_vendor_config *vendor)
+{
+	if (!vendor)
+		return -EINVAL;
+	if (!vendor->present)
+		return 0;
+	if (!vendor->len || vendor->len > OBMF_VENDOR_MAX_BYTES)
+		return -EINVAL;
+	return 0;
+}
+
+/* True when vid:pid equals the usb_id of the vendor_config block. */
+
+bool obmf_vendor_config_matches(const struct obmf_vendor_config *vendor, uint16_t vid, uint16_t pid)
+{
+	return vendor && vendor->usb_id.vid == vid && vendor->usb_id.pid == pid;
 }
 
 /*

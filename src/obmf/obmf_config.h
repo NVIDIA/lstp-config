@@ -44,6 +44,13 @@
 #define OBMF_SERIAL_CFG_SIZE 7
 #define OBMF_I2C_CFG_SIZE 7 /* Table 79 */
 
+/*
+ * Largest vendor-defined blob this tool writes to, or reads from, the Channel 0 vendor region.
+ * The spec does not define the region's size, so this is a limit of the tool, not of the
+ * protocol.
+ */
+#define OBMF_VENDOR_MAX_BYTES 1024
+
 #define OBMF_USB_TIMEOUT_MS 1000
 /* Max wait for one response; also the hard cap on drain_bulk_in() if IN never goes quiet. */
 #define OBMF_USB_RESPONSE_TIMEOUT_MS 1000
@@ -308,6 +315,8 @@ enum obmf_config_op {
 	OBMF_CFG_OP_SELECT_LOCK,
 	OBMF_CFG_OP_COMMIT_LOCK,
 	OBMF_CFG_OP_VALIDATE_CH0,
+	OBMF_CFG_OP_WRITE_VENDOR,
+	OBMF_CFG_OP_READ_VENDOR,
 };
 
 struct obmf_config_error {
@@ -500,10 +509,31 @@ struct obmf_channel {
 	uint32_t config_size; /* CONFIG_SIZE */
 };
 
+/* One USB idVendor:idProduct pair. */
+struct obmf_usb_id {
+	uint16_t vid;
+	uint16_t pid;
+};
+
+/*
+ * Vendor-defined bytes of the Channel 0 vendor region (VENDOR_CONFIGURATION_OFFSET), an opaque
+ * blob that is a read-write Channel 0 field like DEVICE_NAME: buffered until the Channel 0
+ * apply, and read back as the applied value. From the YAML (device.vendor_config) it is written
+ * as one block at the start of the region, and only to a hub with this USB VID:PID. --read
+ * fills it from the device (see obmf_usb_read_vendor_config()).
+ */
+struct obmf_vendor_config {
+	bool present; /* the YAML had a vendor_config block, or --read read a vendor region */
+	struct obmf_usb_id usb_id;
+	uint8_t data[OBMF_VENDOR_MAX_BYTES];
+	size_t len; /* valid bytes in data, 1..OBMF_VENDOR_MAX_BYTES when present */
+};
+
 struct obmf_config {
 	unsigned int schema_version;
 	struct obmf_device_info device;
 	bool commit_lock; /* persist after apply; irreversible, see obmf_usb_commit_lock() */
+	struct obmf_vendor_config vendor; /* read-write */
 	unsigned int skipped_channels; /* on the device, not supported by this tool */
 	struct obmf_channel channels[OBMF_MAX_CHANNELS];
 };
@@ -541,6 +571,7 @@ enum yparse_section {
 	YPARSE_CONTROL,
 	YPARSE_GPIO_PINS,
 	YPARSE_GPIO_PIN,
+	YPARSE_VENDOR,
 };
 
 #define YPARSE_GPIO_PIN_FIELD_NAME (1u << 0)
@@ -583,7 +614,6 @@ struct yparse_ctx {
 	bool have_schema_version;
 	bool have_protocol;
 	bool have_device;
-	bool have_channels;
 	bool dev_have_name;
 	bool dev_have_version;
 	bool dev_have_vendor_id;
@@ -593,6 +623,9 @@ struct yparse_ctx {
 	bool dev_have_locked;
 	bool dev_have_commit_lock;
 	bool dev_have_lock_request;
+	bool dev_have_vendor_config;
+	bool vendor_have_usb_id;
+	bool vendor_have_data;
 	bool ch_have_type;
 	bool ch_have_enabled;
 	bool ch_have_name;
@@ -659,6 +692,26 @@ int obmf_usb_read_all_channels(struct obmf_usb_ctx *ctx, struct obmf_config *cfg
 int obmf_usb_write_all_channels(struct obmf_usb_ctx *ctx, struct obmf_config *cfg,
 				struct obmf_config_error *err);
 
+/*
+ * Read back cfg->vendor and compare it with the YAML bytes. Does nothing when the YAML had no
+ * vendor_config. Mismatches are printed to output and counted in *mismatches; a failed read
+ * returns a negative errno with err set. Call after obmf_usb_write_all_channels() succeeded
+ * (reads return the applied value).
+ */
+int obmf_usb_verify_vendor_config(struct obmf_usb_ctx *ctx, const struct obmf_config *cfg,
+				  FILE *output, unsigned int *mismatches,
+				  struct obmf_config_error *err);
+
+/*
+ * Read the entire vendor region: from its start, for up to OBMF_VENDOR_MAX_BYTES or until the
+ * device refuses a read. Its length is not known, so the tail may belong to another channel.
+ * cfg->device.vendor_cfg_offset must be filled (obmf_usb_read_all_channels() does it). Fills
+ * cfg->vendor (usb_id = vid:pid) when anything was read, and leaves it empty when the device
+ * has no vendor region. A failed USB transfer returns a negative errno with err set.
+ */
+int obmf_usb_read_vendor_config(struct obmf_usb_ctx *ctx, struct obmf_config *cfg, uint16_t vid,
+				uint16_t pid, struct obmf_config_error *err);
+
 int obmf_config_write_yaml(const struct obmf_config *cfg, const char *path);
 int obmf_config_read_yaml(struct obmf_config *cfg, const char *path);
 void obmf_config_init(struct obmf_config *cfg);
@@ -719,11 +772,18 @@ int obmf_parse_gpio_bias(const char *s, uint8_t *out);
 uint8_t obmf_parse_i2c_speed(const char *s);
 int obmf_parse_serial_parity_nibble(const char *s, uint8_t *out);
 int obmf_parse_serial_flow_nibble(const char *s, uint8_t *out);
+int obmf_parse_usb_id(const char *s, struct obmf_usb_id *out);
+int obmf_parse_hex_bytes(const char *s, uint8_t *out, size_t max_len, size_t *out_len);
 
 int obmf_validate_serial_config(const struct obmf_serial_config_wire *cfg);
 int obmf_validate_i2c_config(const struct obmf_i2c_config_wire *cfg);
 int obmf_validate_gpio_entry(const struct obmf_gpio_entry_wire *cfg);
 bool obmf_gpio_pin_name_valid(const char *name, size_t len);
+/* Checks the block: 1..OBMF_VENDOR_MAX_BYTES bytes. */
+int obmf_validate_vendor_config(const struct obmf_vendor_config *vendor);
+/* True when vid:pid equals vendor->usb_id. */
+bool obmf_vendor_config_matches(const struct obmf_vendor_config *vendor, uint16_t vid,
+				uint16_t pid);
 
 unsigned int obmf_config_compare_written(const struct obmf_config *expected,
 					 const struct obmf_config *actual, FILE *output);

@@ -6,7 +6,7 @@ configuration over **libusb** as **YAML**, using libyaml:
 | Tool | Protocol | Source | Notes |
 |------|----------|--------|-------|
 | `lstp_config_tool` | LSTP: **READ_CONFIG** / **WRITE_CONFIG** ([LSTP Specification 1.0 -- DEC_01_2026.pdf](LSTP%20Specification%201.0%20--%20DEC_01_2026.pdf)) | `src/lstp/` | Built by `make` and `make x86/arm/arm64` |
-| `obmf_config_tool` | OBMF-ICP 1.0.0 with [Errata 1 RC1](obmf-icp-1-0-0_Errata1_RC1.pdf): register-map access on Channel 0 plus per-channel config (GPIO, Serial, I2C Controller) | `src/obmf/` | Built by `make` and `make obmf-x86/arm/arm64` |
+| `obmf_config_tool` | OBMF-ICP 1.0.0 with [Errata 1 RC1](obmf-icp-1-0-0_Errata1_RC1.pdf): register-map access on Channel 0 plus per-channel config (GPIO, Serial, I2C Controller) and optional vendor-defined bytes in the Channel 0 vendor region | `src/obmf/` | Built by `make` and `make obmf-x86/arm/arm64` |
 
 Both tools only touch sysfs to temporarily unbind the normal kernel driver (`lstp` or `obmf`) so
 libusb can claim the interface, then restore it on exit if it was bound at start.
@@ -69,7 +69,7 @@ make arm64  # build/lstp_config_tool_ARM_64 only
 ### OBMF-ICP tool
 
 `src/obmf/` builds a separate tool, `obmf_config_tool`, for OBMF-ICP devices (GPIO, Serial and
-I2C Controller channels). `make` builds it together with `lstp_config_tool`; to build only the OBMF tool for one architecture:
+I2C Controller channels, plus optional vendor-defined bytes in the Channel 0 vendor region). `make` builds it together with `lstp_config_tool`; to build only the OBMF tool for one architecture:
 
 ```sh
 make obmf-x86    # build/obmf_config_tool_x86_64
@@ -154,26 +154,61 @@ Read path:
    are skipped with a warning
 3. Write YAML (`schema_version: 1`, `protocol: obmf-icp`)
 
+`--read` also reads up to 1024 bytes from the start of the vendor region, stopping at the first
+read the device refuses, and writes them as `device.vendor_config` with the connected hub's
+`usb_id`. The length of the region is not known, so the end of a dump may be bytes of another
+channel; remove them before writing it back.
+
 Write path:
 
-1. Validate the whole YAML before any USB access
-2. Check every YAML channel against the device (type, config size, GPIO count)
+1. Validate the whole YAML before any USB access. If the YAML has a `device.vendor_config` whose
+   `usb_id` is not the USB VID:PID of the connected hub, the tool prints an info line and skips
+   it; the rest of the file is applied
+2. Check every YAML channel against the device (type, config size, GPIO count) and, for a
+   `vendor_config`, that the device reports a vendor region and Channel 0 accepts runtime writes
 3. Refuse the write if `CONFIG_CONTROL[MANUF_PERSIST_ON_APPLY]` is already pending (the next apply
    would save to non-volatile memory); reset the device and retry
 4. Write only the read-write fields, then apply (runtime only):
    - `device.name` is buffered by the device, so it is applied with
      `CONFIG_CONTROL[APPLY_CONFIGURATION]` and checked with `CONFIG_STATUS[CONFIGURATION_VALID]`
+   - `device.vendor_config` is a read-write Channel 0 field like `device.name`: the blob (1 to
+     1024 bytes, as many as the vendor needs) is written at `VENDOR_CONFIGURATION_OFFSET` (never
+     read-modify-write) and buffered by the device. `device.name` and the blob are applied
+     together with one `CONFIG_CONTROL[APPLY_CONFIGURATION]`. Before writing, the tool reads the
+     same range, so the range must be readable; if a write fails, both fields are written back
+     so no partial bytes stay buffered. The blob is persisted with Channel 0 by
+     `device.lock_request` and `device.commit_lock`, like the name
    - each channel is applied with `CHANNEL_CONTROL[APPLY_CONFIGURATION]`, together with
      `CHANNEL_ENABLE` when the channel is to be enabled (it applies only to that apply), and
      checked with `CHANNEL_STATUS[CONFIGURATION_VALID]` and `CHANNEL_STATUS[CHANNEL_ENABLED]`
    - a locked item is refused unless it reports `RUNTIME_CONFIG_SUPPORTED`; the device would ignore
      the write
-5. Read back and verify (reads return the applied configuration, not the buffered one)
+5. Read back and verify (reads return the applied configuration, not the buffered one). The
+   `vendor_config` blob is read back after the apply and compared byte for byte; the
+   specification does not say whether reading vendor registers has side effects
 6. Only when `device.commit_lock: true`: persist and lock. The tool selects Channel 0 (when
    `device.lock_request: true`) and every channel with `lock_request: true` (writing only
    `MANUF_CONFIG_LOCK_REQUEST`), then sets `CONFIG_CONTROL[MANUF_CONFIG_LOCK_COMMIT]`, waits
    for it to clear and checks `CONFIGURATION_LOCKED` on each selected item. This is
    **irreversible**, so the tool asks for confirmation first (skipped with `-y`)
+
+**Known limitation: failed Channel 0 writes.** The device buffers `device.name` and
+`device.vendor_config` until the Channel 0 apply, and an apply commits everything buffered,
+including bytes left by an earlier failed run. The OBMF-ICP specification (with Errata 1 RC1) has
+no command to discard buffered Channel 0 writes. To limit the risk, the tool first reads the
+current values (reads return the applied values) and, if a write fails, writes them back so no
+partial bytes stay buffered. This is best effort. If the write-back also fails (for example the
+device or the USB link is lost), or the tool is killed during the write, partial bytes can stay
+buffered, and the tool cannot detect that later because reads return only applied values. After
+a run that printed "could not undo the failed Channel 0 write", after a run that printed "the
+Channel 0 apply failed and its outcome is unknown", or after the tool was interrupted during a
+write, reset the device before the next write. If the device itself refuses the apply (it answers
+the apply request with an error status), the new bytes are certainly still only buffered, and the
+tool restores the old values the same way as for a failed write. If the apply request or its
+completion fails for any other reason (USB error, timeout), the tool cannot tell whether the apply
+was accepted, does not write anything more, and asks for a reset. A reset also discards the
+applied runtime configuration, and the device reverts to its persistent configuration. Channels
+1..N are not affected: a channel is applied only after its full configuration has been rewritten.
 
 The tool never sets `RUNTIME_CONFIG_DISABLE` or `MANUF_PERSIST_ON_APPLY`. Both are write-1 and
 self-clearing in the RC1 errata, so a pending `MANUF_PERSIST_ON_APPLY` goes away on the next apply
@@ -231,7 +266,7 @@ Example files in the repo:
 
 [board_configs/obmf/sample_obmf_all_channels.yaml](board_configs/obmf/sample_obmf_all_channels.yaml) documents every field. In short:
 
-- Root: `schema_version: 1`, `protocol: obmf-icp`, optional `device:` block, `channels:` keyed 1-255
+- Root: `schema_version: 1`, `protocol: obmf-icp`, optional `device:` block, optional `channels:` keyed 1-255 (omit it to configure only Channel 0)
 - The YAML lists the full space: every GPIO of a channel (set unused ones to `direction: disabled`)
   and every supported channel (set unused ones to `enabled: false`)
 - Writes send only read-write fields; read-only values (for example `device_role`, lock state) are
@@ -242,6 +277,14 @@ Example files in the repo:
   unselected to keep it changeable. `manuf_config_locked` (`MANUF_CONFIG_LOCKED`) is reported only once Channel 0 and **all** channels
   are locked, so it stays false after a partial commit
 - Locked devices still accept runtime configuration if they report `RUNTIME_CONFIG_SUPPORTED`
+- Optional `device.vendor_config`: `usb_id` (the USB `0xVID:0xPID` of the hub the file is for) and
+  `data_hex` (1 to 1024 bytes of hex, as many as the vendor needs). The bytes are an opaque blob sent in
+  the order written, with no byte-order conversion; multi-byte values inside it use the byte order
+  the vendor defines. The `usb_id` and all other numbers in the file are plain values, which the tool
+  encodes little-endian on the wire as the specification requires. A `usb_id` that does not match
+  the connected hub is skipped with an info line, and the rest of the file is applied. `--read` fills the block from the
+  device (up to 1024 bytes, until the device refuses a read), so the end of a dump may be bytes of
+  another channel. One file describes one hub
 
 Example files in the repo:
 
@@ -251,4 +294,5 @@ Example files in the repo:
 | `board_configs/obmf/sample_gpio12_uart.yaml` | 1 GPIO channel (12 GPIOs) + 1 serial (UART) channel |
 | `board_configs/obmf/sample_gpio12_i2c.yaml` | 1 GPIO channel (12 GPIOs) + 1 I2C controller channel |
 | `board_configs/obmf/sample_gpio10_uart_i2c.yaml` | 1 GPIO channel (10 GPIOs) + 1 I2C controller + 1 serial (UART) channel |
+| `board_configs/obmf/sample_gpio12_uart_custom.yaml` | 1 GPIO channel (12 GPIOs) + 1 serial (UART) channel, plus `device.vendor_config` |
 | `board_configs/obmf/sample_obmf_all_channels.yaml` | Fully annotated reference for every field |

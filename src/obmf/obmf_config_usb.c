@@ -59,6 +59,12 @@ void obmf_config_error_print(const struct obmf_config_error *err, FILE *output)
 		fprintf(output, ")");
 	}
 
+	if (err->op == OBMF_CFG_OP_WRITE_VENDOR || err->op == OBMF_CFG_OP_READ_VENDOR) {
+		fprintf(output, " at vendor region offset 0x%x", err->offset);
+		if (err->chunk_len)
+			fprintf(output, " (chunk %u bytes)", err->chunk_len);
+	}
+
 	if (err->health_status)
 		fprintf(output, ", health %s", obmf_health_str(err->health_status));
 
@@ -708,11 +714,16 @@ int obmf_usb_apply_channel(struct obmf_usb_ctx *ctx, const struct obmf_channel *
 }
 
 /*
- * Apply Channel 0 (the device name): write CONFIG_CONTROL[APPLY_CONFIGURATION], wait for it to
- * clear, then for CONFIG_STATUS[CONFIGURATION_VALID]. Channel 0 has no error bit.
+ * Apply Channel 0 (device name and vendor_config): write CONFIG_CONTROL[APPLY_CONFIGURATION], wait
+ * for it to clear, then for CONFIG_STATUS[CONFIGURATION_VALID]. Channel 0 has no error bit.
+ *
+ * *rejected (may be NULL) is set to true only when the device answered the apply-register write
+ * with an error status, so the apply was certainly not accepted and the buffered bytes are still
+ * only buffered. Any other failure (transport error or timeout on the write, or a failure while
+ * waiting for completion) leaves it false: the apply may or may not have been accepted.
  */
 
-int obmf_usb_apply_ch0(struct obmf_usb_ctx *ctx, struct obmf_config_error *err)
+static int apply_ch0_reg(struct obmf_usb_ctx *ctx, struct obmf_config_error *err, bool *rejected)
 {
 	struct obmf_config_error_meta meta = {
 		.ch_type = OBMF_CH_TYPE_CONFIG,
@@ -724,6 +735,8 @@ int obmf_usb_apply_ch0(struct obmf_usb_ctx *ctx, struct obmf_config_error *err)
 	uint64_t deadline;
 	int ret;
 
+	if (rejected)
+		*rejected = false;
 	if (!ctx)
 		return -EINVAL;
 
@@ -731,6 +744,8 @@ int obmf_usb_apply_ch0(struct obmf_usb_ctx *ctx, struct obmf_config_error *err)
 	ret = obmf_usb_write_reg16(ctx, offsetof(struct obmf_ch0_regs_wire, config_control),
 				   control, &obmf_status);
 	if (ret) {
+		if (rejected && obmf_status != OBMF_STATUS_NONE)
+			*rejected = true;
 		obmf_config_error_record(err, ret, OBMF_CH0_ID,
 					 offsetof(struct obmf_ch0_regs_wire, config_control),
 					 OBMF_CFG_OP_APPLY_CHANNEL, obmf_status, &meta);
@@ -775,6 +790,11 @@ int obmf_usb_apply_ch0(struct obmf_usb_ctx *ctx, struct obmf_config_error *err)
 				 offsetof(struct obmf_ch0_regs_wire, config_status),
 				 OBMF_CFG_OP_APPLY_CHANNEL, OBMF_STATUS_NONE, &meta);
 	return -ETIMEDOUT;
+}
+
+int obmf_usb_apply_ch0(struct obmf_usb_ctx *ctx, struct obmf_config_error *err)
+{
+	return apply_ch0_reg(ctx, err, NULL);
 }
 
 /*
@@ -1071,9 +1091,237 @@ int obmf_usb_read_all_channels(struct obmf_usb_ctx *ctx, struct obmf_config *cfg
 }
 
 /*
+ * Checks that the vendor_config can be written to this device: it has a vendor region, Channel
+ * 0 accepts runtime writes, and the blob does not run past the 32-bit address space (the length
+ * of the region itself is not known). Run before anything is written.
+ */
+
+static int check_vendor_config(const struct obmf_device_info *device,
+			       const struct obmf_vendor_config *vendor,
+			       struct obmf_config_error *err)
+{
+	if (!device->vendor_cfg_offset) {
+		fprintf(stderr,
+			"obmf_config: YAML has vendor_config but the device reports no vendor configuration region\n");
+		obmf_config_error_record(err, -EOPNOTSUPP, OBMF_CH0_ID,
+					 offsetof(struct obmf_ch0_regs_wire, vendor_cfg_offset),
+					 OBMF_CFG_OP_WRITE_VENDOR, OBMF_STATUS_NONE, NULL);
+		return -EOPNOTSUPP;
+	}
+	if ((device->config_status & OBMF_CFGSTAT_CONFIG_LOCKED) &&
+	    !(device->config_status & OBMF_CFGSTAT_RUNTIME_SUPPORTED)) {
+		fprintf(stderr,
+			"obmf_config: Channel 0 is locked and runtime configuration is not supported\n");
+		obmf_config_error_record(err, -EPERM, OBMF_CH0_ID, 0, OBMF_CFG_OP_WRITE_VENDOR,
+					 OBMF_STATUS_NONE, NULL);
+		return -EPERM;
+	}
+	if ((uint64_t)device->vendor_cfg_offset + vendor->len > UINT32_MAX) {
+		fprintf(stderr,
+			"obmf_config: vendor_config does not fit below the 32-bit address limit\n");
+		obmf_config_error_record(err, -ERANGE, OBMF_CH0_ID, 0, OBMF_CFG_OP_WRITE_VENDOR,
+					 OBMF_STATUS_NONE, NULL);
+		return -ERANGE;
+	}
+	return 0;
+}
+
+/*
+ * Write len bytes at the start of the vendor region in transport-sized chunks, retrying each
+ * chunk. err may be NULL, which is how a failed write is undone without replacing the
+ * original error.
+ */
+
+static int write_vendor_blob(struct obmf_usb_ctx *ctx, const struct obmf_device_info *device,
+			     const uint8_t *data, size_t len, struct obmf_config_error *err)
+{
+	size_t max_chunk = obmf_usb_write_chunk_max(ctx);
+	size_t sent = 0;
+	int ret;
+
+	if (!max_chunk)
+		return -EINVAL;
+
+	while (sent < len) {
+		struct obmf_config_error_meta meta = { .ch_type = OBMF_CH_TYPE_CONFIG };
+		uint8_t obmf_status = OBMF_STATUS_NONE;
+		size_t chunk = len - sent;
+		unsigned int attempt;
+
+		if (chunk > max_chunk)
+			chunk = max_chunk;
+		meta.chunk_len = (uint16_t)chunk;
+
+		obmf_config_dbg("vendor: WRITE offset=0x%zx len=%zu\n", sent, chunk);
+		ret = -ETIMEDOUT;
+		for (attempt = 0; attempt < OBMF_USB_EXCHANGE_RETRIES; attempt++) {
+			if (attempt > 0)
+				obmf_config_dbg("vendor: write retry %u\n", attempt);
+			ret = obmf_usb_write_config(ctx, device->vendor_cfg_offset + (uint32_t)sent,
+						    data + sent, chunk, &obmf_status);
+			if (!ret || !obmf_usb_error_retriable(ret))
+				break;
+		}
+		if (ret) {
+			obmf_config_error_record(err, ret, OBMF_CH0_ID, (uint32_t)sent,
+						 OBMF_CFG_OP_WRITE_VENDOR, obmf_status, &meta);
+			return ret;
+		}
+		sent += chunk;
+	}
+	return 0;
+}
+
+/* Read len bytes from the start of the vendor region in transport-sized chunks. */
+
+static int read_vendor_blob(struct obmf_usb_ctx *ctx, const struct obmf_device_info *device,
+			    uint8_t *data, size_t len, struct obmf_config_error *err)
+{
+	size_t max_chunk = obmf_usb_read_chunk_max(ctx);
+	size_t done = 0;
+	int ret;
+
+	if (!max_chunk)
+		return -EINVAL;
+
+	while (done < len) {
+		struct obmf_config_error_meta meta = { .ch_type = OBMF_CH_TYPE_CONFIG };
+		uint8_t obmf_status = OBMF_STATUS_NONE;
+		size_t chunk = len - done;
+
+		if (chunk > max_chunk)
+			chunk = max_chunk;
+		meta.chunk_len = (uint16_t)chunk;
+
+		obmf_config_dbg("vendor: READ offset=0x%zx len=%zu\n", done, chunk);
+		ret = obmf_usb_read_config(ctx, device->vendor_cfg_offset + (uint32_t)done,
+					   data + done, chunk, &obmf_status);
+		if (ret) {
+			obmf_config_error_record(err, ret, OBMF_CH0_ID, (uint32_t)done,
+						 OBMF_CFG_OP_READ_VENDOR, obmf_status, &meta);
+			return ret;
+		}
+		done += chunk;
+	}
+	return 0;
+}
+
+/* Write DEVICE_NAME; the device buffers it until the Channel 0 apply. err may be NULL. */
+
+static int write_device_name(struct obmf_usb_ctx *ctx, const char *name,
+			     struct obmf_config_error *err)
+{
+	char buf[OBMF_DEVICE_NAME_LEN];
+	struct obmf_config_error_meta meta = { .chunk_len = sizeof(buf) };
+	uint8_t obmf_status = OBMF_STATUS_NONE;
+	int ret;
+
+	memset(buf, 0, sizeof(buf));
+	memcpy(buf, name, strnlen(name, sizeof(buf) - 1));
+	obmf_config_dbg("write_all: writing DEVICE_NAME '%s'\n", name);
+	ret = obmf_usb_write_config(ctx, offsetof(struct obmf_ch0_regs_wire, device_name),
+				    (const uint8_t *)buf, sizeof(buf), &obmf_status);
+	if (ret)
+		obmf_config_error_record(err, ret, OBMF_CH0_ID,
+					 offsetof(struct obmf_ch0_regs_wire, device_name),
+					 OBMF_CFG_OP_WRITE_CONFIG, obmf_status, &meta);
+	return ret;
+}
+
+/*
+ * Write the read-write Channel 0 fields the YAML sets, DEVICE_NAME and the vendor_config blob,
+ * and apply them with one CONFIG_CONTROL[APPLY_CONFIGURATION]. The device buffers both until
+ * then, and an apply commits everything buffered, so a write that fails part-way must not leave
+ * bytes behind for a later apply. The values the device currently holds (reads return the
+ * applied values) are read first, and written back if any write fails. check_vendor_config()
+ * must have passed. The bytes are written as given, never read-modify-write.
+ */
+
+static int write_ch0_fields(struct obmf_usb_ctx *ctx, const struct obmf_config *cfg,
+			    const struct obmf_device_info *device, struct obmf_config_error *err)
+{
+	bool write_name = cfg->device.name[0] && strcmp(cfg->device.name, device->name) != 0;
+	bool write_vendor = cfg->vendor.present;
+	bool name_attempted = false;
+	uint8_t snapshot[OBMF_VENDOR_MAX_BYTES];
+	int ret = 0;
+
+	if (!write_name && !write_vendor)
+		return 0;
+
+	if (write_name && (device->config_status & OBMF_CFGSTAT_CONFIG_LOCKED) &&
+	    !(device->config_status & OBMF_CFGSTAT_RUNTIME_SUPPORTED)) {
+		struct obmf_config_error_meta name_error_meta = { .chunk_len =
+									  OBMF_DEVICE_NAME_LEN };
+
+		fprintf(stderr,
+			"obmf_config: Channel 0 is locked and runtime configuration is not supported\n");
+		obmf_config_error_record(err, -EPERM, OBMF_CH0_ID,
+					 offsetof(struct obmf_ch0_regs_wire, device_name),
+					 OBMF_CFG_OP_WRITE_CONFIG, OBMF_STATUS_NONE,
+					 &name_error_meta);
+		return -EPERM;
+	}
+
+	if (write_vendor) {
+		/* Nothing has been written yet, so failing here leaves the device untouched. */
+		ret = read_vendor_blob(ctx, device, snapshot, cfg->vendor.len, err);
+		if (ret) {
+			fprintf(stderr,
+				"obmf_config: cannot read the vendor region before writing it (needed to undo a failed write); vendor_config not written\n");
+			return ret;
+		}
+		ret = write_vendor_blob(ctx, device, cfg->vendor.data, cfg->vendor.len, err);
+	}
+	if (!ret && write_name) {
+		name_attempted = true;
+		ret = write_device_name(ctx, cfg->device.name, err);
+	}
+
+	if (!ret) {
+		bool rejected = false;
+
+		ret = apply_ch0_reg(ctx, err, &rejected);
+		if (!ret)
+			return 0;
+		if (!rejected) {
+			/* The apply may have been accepted or not, so the buffered bytes cannot be
+			 * told from the applied ones. Writing the old values back could race with
+			 * an apply in progress, so do not try: a reset is the only clean state.
+			 */
+			fprintf(stderr,
+				"obmf_config: warning: the Channel 0 apply failed and its outcome is unknown (%s); the buffered Channel 0 bytes may still be pending. Reset the device before the next Channel 0 write\n",
+				strerror(-ret));
+			return ret;
+		}
+		/* The device refused the apply: the new bytes are still only buffered. Undo them.
+		 */
+	}
+
+	/* Undo with err NULL so the original error is kept. The first failure stops it. */
+	{
+		int undo_ret = 0;
+
+		if (write_vendor)
+			undo_ret = write_vendor_blob(ctx, device, snapshot, cfg->vendor.len, NULL);
+		if (!undo_ret && name_attempted)
+			undo_ret = write_device_name(ctx, device->name, NULL);
+		if (undo_ret)
+			fprintf(stderr,
+				"obmf_config: warning: could not undo the failed Channel 0 write (%s); partial bytes may still be buffered. Reset the device before applying anything else on Channel 0\n",
+				strerror(-undo_ret));
+		else
+			fprintf(stderr,
+				"obmf_config: Channel 0 write failed; the buffered Channel 0 fields were restored to their previous values\n");
+	}
+	return ret;
+}
+
+/*
  * Check every YAML channel against the device, then write and apply each. Nothing is written
  * if any check fails. A locked device is refused only when a commit was requested: runtime
- * writes stay allowed after the lock but are never persisted.
+ * writes stay allowed after the lock but are never persisted. The device name and
+ * vendor_config are applied together.
  */
 
 int obmf_usb_write_all_channels(struct obmf_usb_ctx *ctx, struct obmf_config *cfg,
@@ -1090,6 +1338,13 @@ int obmf_usb_write_all_channels(struct obmf_usb_ctx *ctx, struct obmf_config *cf
 		return -EINVAL;
 	if (err)
 		obmf_config_error_init(err);
+
+	/* main() already skips a vendor_config for another hub; this is a safety net for other
+	 * callers. */
+	if (cfg->vendor.present && !obmf_vendor_config_matches(&cfg->vendor, ctx->vid, ctx->pid)) {
+		obmf_config_dbg("write_all: vendor_config is for another hub, skipping it\n");
+		cfg->vendor.present = false;
+	}
 
 	obmf_config_dbg("write_all: reading device info\n");
 	ret = obmf_usb_read_device_info(ctx, &device, err);
@@ -1158,43 +1413,17 @@ int obmf_usb_write_all_channels(struct obmf_usb_ctx *ctx, struct obmf_config *cf
 					 OBMF_STATUS_NONE, NULL);
 		return -EINVAL;
 	}
-
-	/*
-	 * DEVICE_NAME is read-write: written only when the YAML gave one and it differs. The device
-	 * buffers it until CONFIG_CONTROL[APPLY_CONFIGURATION].
-	 */
-	if (cfg->device.name[0] && strcmp(cfg->device.name, device.name) != 0) {
-		char name[OBMF_DEVICE_NAME_LEN];
-		struct obmf_config_error_meta name_error_meta = { .chunk_len = sizeof(name) };
-
-		if ((device.config_status & OBMF_CFGSTAT_CONFIG_LOCKED) &&
-		    !(device.config_status & OBMF_CFGSTAT_RUNTIME_SUPPORTED)) {
-			fprintf(stderr,
-				"obmf_config: Channel 0 is locked and runtime configuration is not supported\n");
-			obmf_config_error_record(err, -EPERM, OBMF_CH0_ID,
-						 offsetof(struct obmf_ch0_regs_wire, device_name),
-						 OBMF_CFG_OP_WRITE_CONFIG, OBMF_STATUS_NONE,
-						 &name_error_meta);
-			return -EPERM;
-		}
-
-		memset(name, 0, sizeof(name));
-		memcpy(name, cfg->device.name, strnlen(cfg->device.name, sizeof(name) - 1));
-		obmf_config_dbg("write_all: writing DEVICE_NAME '%s'\n", cfg->device.name);
-		ret = obmf_usb_write_config(ctx, offsetof(struct obmf_ch0_regs_wire, device_name),
-					    (const uint8_t *)name, sizeof(name), &obmf_status);
-		if (ret) {
-			obmf_config_error_record(err, ret, OBMF_CH0_ID,
-						 offsetof(struct obmf_ch0_regs_wire, device_name),
-						 OBMF_CFG_OP_WRITE_CONFIG, obmf_status,
-						 &name_error_meta);
-			return ret;
-		}
-
-		ret = obmf_usb_apply_ch0(ctx, err);
+	if (cfg->vendor.present) {
+		ret = check_vendor_config(&device, &cfg->vendor, err);
 		if (ret)
 			return ret;
 	}
+
+	/* DEVICE_NAME and the vendor_config blob are read-write Channel 0 fields, applied together.
+	 */
+	ret = write_ch0_fields(ctx, cfg, &device, err);
+	if (ret)
+		return ret;
 
 	for (channel_id = 1; channel_id < OBMF_MAX_CHANNELS; channel_id++) {
 		if (!cfg->channels[channel_id].present)
@@ -1207,6 +1436,109 @@ int obmf_usb_write_all_channels(struct obmf_usb_ctx *ctx, struct obmf_config *cf
 		ret = obmf_usb_apply_channel(ctx, &cfg->channels[channel_id], err);
 		if (ret)
 			return ret;
+	}
+	return 0;
+}
+
+/*
+ * Read back the vendor_config blob and compare it with the YAML bytes. Reads return the applied
+ * value, so this only makes sense after the Channel 0 apply.
+ */
+
+int obmf_usb_verify_vendor_config(struct obmf_usb_ctx *ctx, const struct obmf_config *cfg,
+				  FILE *output, unsigned int *mismatches,
+				  struct obmf_config_error *err)
+{
+	struct obmf_device_info device;
+	uint8_t buf[OBMF_VENDOR_MAX_BYTES];
+	size_t i;
+	int ret;
+
+	if (!ctx || !cfg || !mismatches)
+		return -EINVAL;
+	*mismatches = 0;
+	if (!cfg->vendor.present)
+		return 0;
+
+	ret = obmf_usb_read_device_info(ctx, &device, err);
+	if (ret)
+		return ret;
+	if (!device.vendor_cfg_offset) {
+		obmf_config_error_record(err, -EOPNOTSUPP, OBMF_CH0_ID,
+					 offsetof(struct obmf_ch0_regs_wire, vendor_cfg_offset),
+					 OBMF_CFG_OP_READ_VENDOR, OBMF_STATUS_NONE, NULL);
+		return -EOPNOTSUPP;
+	}
+
+	ret = read_vendor_blob(ctx, &device, buf, cfg->vendor.len, err);
+	if (ret)
+		return ret;
+	for (i = 0; i < cfg->vendor.len; i++) {
+		if (buf[i] == cfg->vendor.data[i])
+			continue;
+		if (output)
+			fprintf(output,
+				"obmf_config: verify vendor_config: byte 0x%zx expected 0x%02x, read back 0x%02x\n",
+				i, cfg->vendor.data[i], buf[i]);
+		(*mismatches)++;
+	}
+	return 0;
+}
+
+/*
+ * Read the vendor region blindly: its length is not known, so read from its start for up to
+ * OBMF_VENDOR_MAX_BYTES and stop at the first read the device itself refuses (the end of the
+ * space); the tail may belong to another channel. A failed USB transfer is a real error.
+ */
+
+int obmf_usb_read_vendor_config(struct obmf_usb_ctx *ctx, struct obmf_config *cfg, uint16_t vid,
+				uint16_t pid, struct obmf_config_error *err)
+{
+	size_t max_chunk;
+	size_t have = 0;
+	int ret;
+
+	if (!ctx || !cfg)
+		return -EINVAL;
+	cfg->vendor.present = false;
+	cfg->vendor.len = 0;
+	if (!cfg->device.vendor_cfg_offset)
+		return 0;
+	max_chunk = obmf_usb_read_chunk_max(ctx);
+	if (!max_chunk)
+		return -EINVAL;
+
+	while (have < sizeof(cfg->vendor.data)) {
+		struct obmf_config_error_meta meta = { .ch_type = OBMF_CH_TYPE_CONFIG };
+		uint8_t obmf_status = OBMF_STATUS_NONE;
+		size_t chunk = sizeof(cfg->vendor.data) - have;
+
+		if (chunk > max_chunk)
+			chunk = max_chunk;
+		if ((uint64_t)cfg->device.vendor_cfg_offset + have + chunk > UINT32_MAX)
+			break;
+		meta.chunk_len = (uint16_t)chunk;
+
+		obmf_config_dbg("vendor: READ offset=0x%zx len=%zu\n", have, chunk);
+		ret = obmf_usb_read_config(ctx, cfg->device.vendor_cfg_offset + (uint32_t)have,
+					   cfg->vendor.data + have, chunk, &obmf_status);
+		if (ret) {
+			/* A status from the device means it refused the address: end of the space.
+			 */
+			if (obmf_status != OBMF_STATUS_NONE)
+				break;
+			obmf_config_error_record(err, ret, OBMF_CH0_ID, (uint32_t)have,
+						 OBMF_CFG_OP_READ_VENDOR, obmf_status, &meta);
+			return ret;
+		}
+		have += chunk;
+	}
+
+	if (have) {
+		cfg->vendor.present = true;
+		cfg->vendor.usb_id.vid = vid;
+		cfg->vendor.usb_id.pid = pid;
+		cfg->vendor.len = have;
 	}
 	return 0;
 }

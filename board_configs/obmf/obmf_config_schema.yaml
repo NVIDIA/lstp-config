@@ -6,6 +6,12 @@
 # sample_gpio12_i2c.yaml and sample_gpio10_uart_i2c.yaml) or run obmf_config_tool --read.
 # Fully annotated example: sample_obmf_all_channels.yaml
 # Targets OBMF-ICP 1.0.0 with Errata 1 RC1 (3 Dec register map). Only gpio, serial and i2c_controller are supported.
+# device.vendor_config is optional: vendor-defined bytes in the Channel 0 vendor region. Written by
+# --write, and filled by --read from the device.
+#
+# Numbers in this file are plain values; the tool encodes multi-byte fields little-endian on the
+# wire, as the OBMF-ICP specification requires. The device.vendor_config data_hex blob is the
+# exception: its bytes are sent exactly as written, see below.
 #
 # The YAML describes the whole space the device reports: list every GPIO of a gpio channel
 # (set unused ones to direction: disabled) and every supported channel you want to control
@@ -28,8 +34,16 @@ device:
                                  # below is true) and the channels with lock_request: true
                                  # (irreversible, asks for confirmation)
   lock_request: <bool>           # default false. persist Channel 0 when commit_lock is true
+  vendor_config:                 # optional. Vendor-defined bytes for the Channel 0 vendor region
+    usb_id: "<0xVID:0xPID>"      # required. USB idVendor:idProduct of the hub this vendor_config is for;
+                                 # on any other hub it is skipped and the rest of the file is applied
+    data_hex: "<hex>"            # required. 1 to 1024 bytes, as many as the vendor needs, written as one
+                                 # block at the start of the region. Hex digit pairs; spaces or line breaks
+                                 # allowed between bytes. Raw bytes in wire order, the first byte goes to the
+                                 # start of the region: no byte-order conversion, multi-byte values inside are
+                                 # vendor-defined
 
-channels:                        # keyed by channel number 1..255
+channels:                        # optional (Channel 0 only if omitted), keyed by channel number 1..255
   1:
     type: gpio                   # required: gpio | serial | i2c_controller
     enabled: <bool>              # required
