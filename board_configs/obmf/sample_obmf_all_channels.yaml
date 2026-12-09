@@ -49,10 +49,35 @@ device:
   #                  (skip with -y). At least one of them needs lock_request: true.
   commit_lock: false
 
-  # CONFIG_CONTROL[MANUF_CONFIG_LOCK_REQUEST]: persist Channel 0 (the device name) when
+  # CONFIG_CONTROL[MANUF_CONFIG_LOCK_REQUEST]: persist Channel 0 (the device name and vendor_config) when
   # commit_lock is true. Default false. Ignored (with a warning) when commit_lock is false.
   # MANUF_CONFIG_LOCKED is only set once Channel 0 and all channels have been locked.
   lock_request: false
+
+  # Vendor-defined bytes in the Channel 0 vendor region (VENDOR_CONFIGURATION_OFFSET). Optional.
+  # The region is an opaque blob that behaves like device.name: a read-write Channel 0 field that
+  # the device buffers until the Channel 0 apply (CONFIG_CONTROL[APPLY_CONFIGURATION]) and that
+  # reads back as the applied value only after that apply. It is persisted with Channel 0 when
+  # device.commit_lock and device.lock_request are true, and the same lock and runtime-
+  # configuration rules apply.
+  # usb_id is the USB idVendor:idProduct of the hub this block is for. On any other hub the tool
+  # skips vendor_config and applies the rest of the file, so one file can be
+  # used for several hubs that share the same channels; only the matching hub gets the vendor
+  # bytes. On the matching hub it is an error if the device reports no vendor region (offset 0).
+  # data_hex is 1 to 1024 bytes, as many as the vendor needs, written as one block at the start of the
+  # region. It is an opaque byte string: the tool sends the bytes in the order written (the first
+  # byte at the start of the region) and does no byte-order conversion. For a multi-byte value,
+  # write its bytes in the byte order the vendor defines for that register; for example, a
+  # little-endian 32-bit value 0x12345678 is written as 78 56 34 12.
+  # Before writing, the tool reads the same range so it can undo a failed write; after the apply
+  # it reads it back and verifies it.
+  # --read writes this block too: usb_id is the connected hub, and data_hex is read from the start of
+  # the region, up to 1024 bytes or until the device refuses a read. The length of the region is
+  # not known, so the end of a dump may be bytes of another channel; remove them before writing it
+  # back.
+  vendor_config:
+    usb_id: "0x1234:0x5678"    # USB VID:PID (not the OBMF vendor_id/device_id above)
+    data_hex: "01 00 00 00 DE AD BE EF"   # hex bytes, quoted; spaces or line breaks allowed between bytes
 
 channels:
   1:

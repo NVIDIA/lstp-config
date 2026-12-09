@@ -34,7 +34,9 @@ static void usage(const char *prog)
 		"Write: validates YAML first, then unbinds obmf, checks each channel against the\n"
 		"device, writes and applies each channel (runtime only), read-back verify, then\n"
 		"commits to persistent storage and locks only when device.commit_lock is true\n"
-		"(with confirmation unless -y), then restores obmf driver if it was bound at start.\n",
+		"(with confirmation unless -y), then restores obmf driver if it was bound at start.\n"
+		"A device.vendor_config block (optional) writes vendor bytes into the Channel 0\n"
+		"vendor region when its usb_id matches the connected hub, and is skipped otherwise.\n",
 		prog);
 }
 
@@ -243,6 +245,13 @@ int main(int argc, char **argv)
 	obmf_config_debug("obmf_config: OBMF interface: %s (vid=%04x pid=%04x if=%u)\n",
 			  dev.interface_id, dev.vid, dev.pid, dev.interface_num);
 
+	if (cfg.vendor.present && !obmf_vendor_config_matches(&cfg.vendor, dev.vid, dev.pid)) {
+		fprintf(stderr,
+			"info: vendor_config is for USB %04x:%04x, the connected hub is %04x:%04x; skipping vendor_config\n",
+			cfg.vendor.usb_id.vid, cfg.vendor.usb_id.pid, dev.vid, dev.pid);
+		cfg.vendor.present = false;
+	}
+
 	ret = obmf_prepare_for_userspace(dev.interface_id, &had_main_driver);
 	if (!ret)
 		prepared = true;
@@ -296,6 +305,29 @@ int main(int argc, char **argv)
 			ret = 1;
 			goto out;
 		}
+
+		/*
+		 * Reads return the applied value, and write_all has applied Channel 0, so this
+		 * checks the applied vendor blob, like the device name above.
+		 */
+		obmf_config_error_init(&cfg_err);
+		ret = obmf_usb_verify_vendor_config(usb, &cfg, stderr, &verify_mismatches,
+						    &cfg_err);
+		if (ret) {
+			obmf_config_error_print(&cfg_err, stderr);
+			fprintf(stderr, "obmf_config: vendor_config verify read-back failed\n");
+			obmf_config_free(&cfg);
+			ret = 1;
+			goto out;
+		}
+		if (verify_mismatches) {
+			fprintf(stderr,
+				"obmf_config: write verify failed (%u vendor_config mismatch(es); config may differ on device)\n",
+				verify_mismatches);
+			obmf_config_free(&cfg);
+			ret = 1;
+			goto out;
+		}
 		obmf_config_debug("obmf_config: write verify OK\n");
 
 		if (cfg.commit_lock) {
@@ -323,6 +355,14 @@ int main(int argc, char **argv)
 		obmf_config_free(&cfg);
 		ret = 1;
 		goto out;
+	}
+
+	obmf_config_error_init(&cfg_err);
+	ret = obmf_usb_read_vendor_config(usb, &cfg, dev.vid, dev.pid, &cfg_err);
+	if (ret) {
+		obmf_config_error_print(&cfg_err, stderr);
+		fprintf(stderr,
+			"warning: could not read the vendor region; vendor_config is not written\n");
 	}
 
 	if (read_arg) {

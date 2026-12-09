@@ -68,6 +68,20 @@ static int y_scalar(yaml_emitter_t *emitter, const char *value)
 	return 0;
 }
 
+/* Emit YAML literal block scalar (|); returns -1 on emitter failure. */
+
+static int y_literal(yaml_emitter_t *emitter, const char *value)
+{
+	yaml_event_t event;
+
+	if (!yaml_scalar_event_initialize(&event, NULL, NULL, (yaml_char_t *)value,
+					  (int)strlen(value), 0, 1, YAML_LITERAL_SCALAR_STYLE))
+		return -1;
+	if (!yaml_emitter_emit(emitter, &event))
+		return -1;
+	return 0;
+}
+
 /* Emit YAML block mapping start. */
 
 static int y_map_start(yaml_emitter_t *emitter)
@@ -331,6 +345,37 @@ static int emit_channel(yaml_emitter_t *emitter, const struct obmf_channel *chan
 	return y_map_end(emitter);
 }
 
+/*
+ * Emit the bytes read from the vendor region as vendor_config, the same block --write takes.
+ * The read is blind, so the end may be bytes of another channel. Lines hold 16 bytes and carry
+ * no trailing space, or libyaml would not use the literal block style.
+ */
+
+static int emit_vendor_config(yaml_emitter_t *emitter, const struct obmf_vendor_config *vendor)
+{
+	char text[OBMF_VENDOR_MAX_BYTES * 3 + 2];
+	char id_buf[32];
+	size_t pos = 0;
+	size_t i;
+
+	for (i = 0; i < vendor->len; i++) {
+		const char *sep = (i % 16) ? " " : (i ? "\n" : "");
+
+		pos += (size_t)snprintf(text + pos, sizeof(text) - pos, "%s%02X", sep,
+					vendor->data[i]);
+	}
+	snprintf(text + pos, sizeof(text) - pos, "\n");
+	snprintf(id_buf, sizeof(id_buf), "0x%04x:0x%04x", vendor->usb_id.vid, vendor->usb_id.pid);
+
+	if (y_scalar(emitter, "vendor_config") || y_map_start(emitter))
+		return -1;
+	if (y_scalar(emitter, "usb_id") || y_scalar(emitter, id_buf))
+		return -1;
+	if (y_scalar(emitter, "data_hex") || y_literal(emitter, text))
+		return -1;
+	return y_map_end(emitter);
+}
+
 /* Emit the Channel 0 device map. */
 
 static int emit_device(yaml_emitter_t *emitter, const struct obmf_config *cfg)
@@ -370,6 +415,8 @@ static int emit_device(yaml_emitter_t *emitter, const struct obmf_config *cfg)
 		return -1;
 	if (y_scalar(emitter, "commit_lock") ||
 	    y_scalar(emitter, cfg->commit_lock ? "true" : "false"))
+		return -1;
+	if (cfg->vendor.present && emit_vendor_config(emitter, &cfg->vendor))
 		return -1;
 
 	return y_map_end(emitter);
@@ -579,7 +626,7 @@ static int yparse_validate_channel_map(struct yparse_ctx *ctx)
 	return 0;
 }
 
-/* Require schema_version 1, protocol and channels map. */
+/* Require schema_version 1 and protocol; the channels map is optional (Channel 0 only). */
 
 static int yparse_validate_root_map(struct yparse_ctx *ctx)
 {
@@ -587,8 +634,6 @@ static int yparse_validate_root_map(struct yparse_ctx *ctx)
 		return yparse_missing_field(-1, "schema_version");
 	if (!ctx->have_protocol)
 		return yparse_missing_field(-1, "protocol");
-	if (!ctx->have_channels)
-		return yparse_missing_field(-1, "channels");
 	if (ctx->cfg->schema_version != OBMF_YAML_SCHEMA_VERSION)
 		return yparse_schema_error("root", "schema_version must be 1");
 	return 0;
@@ -1214,6 +1259,52 @@ static int yparse_apply_device_scalar(struct yparse_ctx *ctx, const char *key, c
 	return -EINVAL;
 }
 
+/*
+ * usb_id of a vendor_config: the USB VID:PID of the hub the block is for. It is only compared
+ * with the connected hub (see main()), and is never sent to the device.
+ */
+
+static int yparse_apply_vendor_usb_id(struct yparse_ctx *ctx, const char *value)
+{
+	if (ctx->vendor_have_usb_id)
+		return yparse_schema_error("vendor_config", "duplicate field 'usb_id'");
+	if (obmf_parse_usb_id(value, &ctx->cfg->vendor.usb_id))
+		return yparse_schema_error("vendor_config", "usb_id must look like 0x1234:0x5678");
+	ctx->vendor_have_usb_id = true;
+	return 0;
+}
+
+/* data_hex of a vendor_config: the bytes written to the Channel 0 vendor region. */
+
+static int yparse_apply_vendor_data(struct yparse_ctx *ctx, const char *value)
+{
+	struct obmf_vendor_config *vendor = &ctx->cfg->vendor;
+	int ret;
+
+	if (ctx->vendor_have_data)
+		return yparse_schema_error("vendor_config", "duplicate field 'data_hex'");
+	ret = obmf_parse_hex_bytes(value, vendor->data, sizeof(vendor->data), &vendor->len);
+	if (ret == -ERANGE)
+		return yparse_schema_error("vendor_config", "data_hex is longer than 1024 bytes");
+	if (ret)
+		return yparse_schema_error("vendor_config",
+					   "data_hex must be hex bytes (even number of digits, spaces or line breaks allowed between bytes)");
+	ctx->vendor_have_data = true;
+	return 0;
+}
+
+/* Apply one vendor_config scalar: usb_id (the match key) or data_hex (the payload). */
+
+static int yparse_apply_vendor_scalar(struct yparse_ctx *ctx, const char *key, const char *value)
+{
+	if (!strcmp(key, "usb_id"))
+		return yparse_apply_vendor_usb_id(ctx, value);
+	if (!strcmp(key, "data_hex"))
+		return yparse_apply_vendor_data(ctx, value);
+	fprintf(stderr, "error: YAML vendor_config: unknown field '%s'\n", key);
+	return -EINVAL;
+}
+
 /* Apply channel scalar (type, enabled, name, device_role, lock_request). */
 
 static int yparse_apply_channel_scalar(struct yparse_ctx *ctx, const char *key, const char *value)
@@ -1336,7 +1427,6 @@ static int yparse_on_map_start(struct yparse_ctx *ctx)
 		return 0;
 	}
 	if (ctx->section == YPARSE_ROOT && !strcmp(ctx->pending_key, "channels")) {
-		ctx->have_channels = true;
 		ctx->section = YPARSE_CHANNELS;
 		return 0;
 	}
@@ -1413,6 +1503,14 @@ static int yparse_on_map_start(struct yparse_ctx *ctx)
 		ctx->section = YPARSE_GPIO_PIN;
 		return 0;
 	}
+	if (ctx->section == YPARSE_DEVICE && !strcmp(ctx->pending_key, "vendor_config")) {
+		if (ctx->dev_have_vendor_config)
+			return yparse_schema_error("device", "duplicate field 'vendor_config'");
+		ctx->dev_have_vendor_config = true;
+		ctx->cfg->vendor.present = true;
+		ctx->section = YPARSE_VENDOR;
+		return 0;
+	}
 	return -EINVAL;
 }
 
@@ -1460,6 +1558,18 @@ static int yparse_on_map_end(struct yparse_ctx *ctx)
 		ctx->section = YPARSE_ROOT;
 		return 0;
 	}
+	if (ctx->section == YPARSE_VENDOR) {
+		if (!ctx->vendor_have_usb_id)
+			return yparse_schema_error("vendor_config",
+						   "missing required field 'usb_id'");
+		if (!ctx->vendor_have_data)
+			return yparse_schema_error("vendor_config",
+						   "missing required field 'data_hex'");
+		if (obmf_validate_vendor_config(&ctx->cfg->vendor))
+			return yparse_schema_error("vendor_config", "invalid");
+		ctx->section = YPARSE_DEVICE;
+		return 0;
+	}
 	if (ctx->section == YPARSE_DEVICE) {
 		ctx->section = YPARSE_ROOT;
 		return 0;
@@ -1476,8 +1586,15 @@ static int yparse_on_scalar(struct yparse_ctx *ctx, const char *value)
 	int ret;
 
 	if (ctx->expect_key) {
-		strncpy(ctx->pending_key, value, sizeof(ctx->pending_key) - 1);
-		ctx->pending_key[sizeof(ctx->pending_key) - 1] = '\0';
+		size_t key_len = strlen(value);
+
+		/* A longer key would be cut short and could parse as a different number. */
+		if (key_len >= sizeof(ctx->pending_key)) {
+			fprintf(stderr, "error: YAML key is longer than %zu characters\n",
+				sizeof(ctx->pending_key) - 1);
+			return -EINVAL;
+		}
+		memcpy(ctx->pending_key, value, key_len + 1);
 		ctx->expect_key = false;
 		return 0;
 	}
@@ -1488,6 +1605,9 @@ static int yparse_on_scalar(struct yparse_ctx *ctx, const char *value)
 		break;
 	case YPARSE_DEVICE:
 		ret = yparse_apply_device_scalar(ctx, ctx->pending_key, value);
+		break;
+	case YPARSE_VENDOR:
+		ret = yparse_apply_vendor_scalar(ctx, ctx->pending_key, value);
 		break;
 	case YPARSE_CHANNEL:
 		ret = yparse_apply_channel_scalar(ctx, ctx->pending_key, value);
@@ -1572,6 +1692,15 @@ int obmf_config_read_yaml(struct obmf_config *cfg, const char *path)
 		case YAML_SCALAR_EVENT: {
 			const char *value = (const char *)event.data.scalar.value;
 
+			/* A double-quoted "\0" puts a NUL inside the scalar. Every parser below
+			 * sees a C string and would silently use only the part before it.
+			 */
+			if (strlen(value) != event.data.scalar.length) {
+				fprintf(stderr,
+					"error: YAML: a value or key contains an embedded NUL character (\\0), which is not allowed\n");
+				ret = -EINVAL;
+				goto event_fail;
+			}
 			ret = yparse_on_scalar(&ctx, value);
 			if (ret)
 				goto event_fail;
@@ -1581,6 +1710,15 @@ int obmf_config_read_yaml(struct obmf_config *cfg, const char *path)
 		case YAML_SEQUENCE_END_EVENT:
 			ret = -EINVAL;
 			goto event_fail;
+		case YAML_ALIAS_EVENT:
+			/* An alias would be skipped silently, bypassing the duplicate-field checks.
+			 */
+			fprintf(stderr,
+				"error: YAML aliases (*name) are not supported (line %zu)\n",
+				event.start_mark.line + 1);
+			yaml_event_delete(&event);
+			ret = -EINVAL;
+			goto done;
 		default:
 			break;
 		}
@@ -1599,19 +1737,10 @@ event_fail:
 		goto done;
 	}
 
-	{
-		unsigned int channel_id;
-
-		for (channel_id = 1; channel_id < OBMF_MAX_CHANNELS; channel_id++) {
-			if (cfg->channels[channel_id].present)
-				break;
-		}
-		if (channel_id == OBMF_MAX_CHANNELS) {
-			fprintf(stderr, "error: YAML has no channels\n");
-			ret = -EINVAL;
-			goto done;
-		}
-	}
+	/* An empty or comment-only file has no document, so the root map never closed. */
+	ret = yparse_validate_root_map(&ctx);
+	if (ret)
+		goto done;
 
 	ret = 0;
 
