@@ -7,6 +7,7 @@
 
 #include "obmf_config.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -146,6 +147,28 @@ static int emit_i2c_config(yaml_emitter_t *emitter, const struct obmf_channel *c
 	return 0;
 }
 
+static int emit_mmio_config(yaml_emitter_t *emitter, const struct obmf_channel *channel)
+{
+	const struct obmf_mmio_config_wire *mmio_wire;
+	char value_buf[32];
+
+	if (channel->config_len < sizeof(*mmio_wire))
+		return emit_typed_config_size_error(channel, sizeof(*mmio_wire));
+
+	mmio_wire = (const struct obmf_mmio_config_wire *)channel->config;
+	if (emit_u16_field(emitter, "max_mmio_read_size", obmf_le16(mmio_wire->max_read_size)))
+		return -1;
+	if (emit_u16_field(emitter, "max_mmio_write_size", obmf_le16(mmio_wire->max_write_size)))
+		return -1;
+	snprintf(value_buf, sizeof(value_buf), "0x%08x", obmf_le32(mmio_wire->window_base_address));
+	if (y_scalar(emitter, "mmio_window_base_address") || y_scalar(emitter, value_buf))
+		return -1;
+	snprintf(value_buf, sizeof(value_buf), "%u", obmf_le32(mmio_wire->window_size));
+	if (y_scalar(emitter, "mmio_window_size") || y_scalar(emitter, value_buf))
+		return -1;
+	return 0;
+}
+
 static int emit_serial_config(yaml_emitter_t *emitter, const struct obmf_channel *channel)
 {
 	char value_buf[32];
@@ -274,6 +297,10 @@ static int emit_channel_config(yaml_emitter_t *emitter, const struct obmf_channe
 		break;
 	case OBMF_CH_TYPE_SERIAL:
 		if (emit_serial_config(emitter, channel))
+			return -1;
+		break;
+	case OBMF_CH_TYPE_MMIO:
+		if (emit_mmio_config(emitter, channel))
 			return -1;
 		break;
 	default:
@@ -512,6 +539,33 @@ static int yparse_parse_i2c_bus_limit(const char *where, const char *field, cons
 	return 0;
 }
 
+/* Decimal, or hex with a 0x prefix. Used for the read-only MMIO window base and size. */
+
+static int yparse_parse_u32(const char *value, uint32_t *out)
+{
+	char *end;
+	unsigned long parsed_value;
+	int base = 10;
+
+	if (!value)
+		return -EINVAL;
+	if (value[0] == '0' && (value[1] == 'x' || value[1] == 'X')) {
+		base = 16;
+		value += 2;
+	}
+	/* The first character must be a digit: strtoul would also take a sign, spaces or a second
+	 * 0x. */
+	if (base == 16 ? !isxdigit((unsigned char)value[0]) : !isdigit((unsigned char)value[0]))
+		return -EINVAL;
+
+	errno = 0;
+	parsed_value = strtoul(value, &end, base);
+	if (errno || *end != '\0' || parsed_value > UINT32_MAX)
+		return -EINVAL;
+	*out = (uint32_t)parsed_value;
+	return 0;
+}
+
 /* Clear per-channel YAML parse flags. */
 
 static void yparse_reset_channel_fields(struct yparse_ctx *ctx)
@@ -634,6 +688,11 @@ static void yparse_reset_config_fields(struct yparse_ctx *ctx)
 	ctx->gpio_pin_fields = 0;
 	memset(&ctx->i2c, 0, sizeof(ctx->i2c));
 	memset(&ctx->serial, 0, sizeof(ctx->serial));
+	ctx->mmio_have_max_read = false;
+	ctx->mmio_have_max_write = false;
+	ctx->mmio_have_base = false;
+	ctx->mmio_have_size = false;
+	memset(&ctx->mmio, 0, sizeof(ctx->mmio));
 }
 
 /* Build GPIO wire blob; require contiguous pin indices. */
@@ -760,6 +819,20 @@ static int yparse_finish_config(struct yparse_ctx *ctx)
 		}
 		channel->config = config_blob;
 		channel->config_len = sizeof(ctx->serial);
+		break;
+	case OBMF_CH_TYPE_MMIO:
+		if (!ctx->mmio_have_max_read)
+			return yparse_schema_error("mmio config",
+						   "missing required field 'max_mmio_read_size'");
+		if (!ctx->mmio_have_max_write)
+			return yparse_schema_error("mmio config",
+						   "missing required field 'max_mmio_write_size'");
+		config_blob = malloc(sizeof(ctx->mmio));
+		if (!config_blob)
+			return -ENOMEM;
+		memcpy(config_blob, &ctx->mmio, sizeof(ctx->mmio));
+		channel->config = config_blob;
+		channel->config_len = sizeof(ctx->mmio);
 		break;
 	case OBMF_CH_TYPE_GPIO:
 		ret = yparse_finish_gpio(ctx, channel);
@@ -1048,6 +1121,58 @@ static int yparse_apply_config_scalar(struct yparse_ctx *ctx, const char *key, c
 			return 0;
 		}
 		break;
+	case OBMF_CH_TYPE_MMIO:
+		if (!strcmp(key, "max_mmio_read_size")) {
+			if (ctx->mmio_have_max_read)
+				return yparse_schema_error("mmio config",
+							   "duplicate field 'max_mmio_read_size'");
+			if (yparse_parse_decimal(value, UINT16_MAX, &parsed_value) ||
+			    parsed_value == 0)
+				return yparse_schema_error("mmio config",
+							   "max_mmio_read_size must be 1–65535");
+			obmf_put_le16(ctx->mmio.max_read_size, (uint16_t)parsed_value);
+			ctx->mmio_have_max_read = true;
+			return 0;
+		}
+		if (!strcmp(key, "max_mmio_write_size")) {
+			if (ctx->mmio_have_max_write)
+				return yparse_schema_error("mmio config",
+							   "duplicate field 'max_mmio_write_size'");
+			if (yparse_parse_decimal(value, UINT16_MAX, &parsed_value) ||
+			    parsed_value == 0)
+				return yparse_schema_error("mmio config",
+							   "max_mmio_write_size must be 1–65535");
+			obmf_put_le16(ctx->mmio.max_write_size, (uint16_t)parsed_value);
+			ctx->mmio_have_max_write = true;
+			return 0;
+		}
+		/*
+		 * The window base and size are read-only: accepted so a --read file loads back,
+		 * kept for display and never written.
+		 */
+		if (!strcmp(key, "mmio_window_base_address") || !strcmp(key, "mmio_window_size")) {
+			bool is_base = !strcmp(key, "mmio_window_base_address");
+			uint32_t parsed_u32;
+			char msg[96];
+
+			if (is_base ? ctx->mmio_have_base : ctx->mmio_have_size) {
+				snprintf(msg, sizeof(msg), "duplicate field '%s'", key);
+				return yparse_schema_error("mmio config", msg);
+			}
+			if (yparse_parse_u32(value, &parsed_u32)) {
+				snprintf(msg, sizeof(msg), "%s must be decimal or 0x hex", key);
+				return yparse_schema_error("mmio config", msg);
+			}
+			if (is_base) {
+				obmf_put_le32(ctx->mmio.window_base_address, parsed_u32);
+				ctx->mmio_have_base = true;
+			} else {
+				obmf_put_le32(ctx->mmio.window_size, parsed_u32);
+				ctx->mmio_have_size = true;
+			}
+			return 0;
+		}
+		break;
 	case OBMF_CH_TYPE_GPIO:
 		if (!strcmp(key, "gpio_count")) {
 			if (ctx->gpio_have_ngpio)
@@ -1232,7 +1357,7 @@ static int yparse_apply_channel_scalar(struct yparse_ctx *ctx, const char *key, 
 			return yparse_schema_error("channel", "type is reserved (0x0D–0xF7)");
 		if (!obmf_channel_type_supported(parsed_channel_type))
 			return yparse_schema_error("channel",
-						   "type must be gpio, serial, or i2c_controller");
+						   "type must be gpio, serial, i2c_controller, or mmio");
 		channel->ch_type = parsed_channel_type;
 		ctx->ch_have_type = true;
 		return 0;
@@ -1572,6 +1697,16 @@ int obmf_config_read_yaml(struct obmf_config *cfg, const char *path)
 		case YAML_SCALAR_EVENT: {
 			const char *value = (const char *)event.data.scalar.value;
 
+			/*
+			 * A double-quoted "\0" puts a NUL inside the scalar. Every parser below
+			 * sees a C string and would silently use only the part before it.
+			 */
+			if (strlen(value) != event.data.scalar.length) {
+				fprintf(stderr,
+					"error: YAML: a value or key contains an embedded NUL character (\\0), which is not allowed\n");
+				ret = -EINVAL;
+				goto event_fail;
+			}
 			ret = yparse_on_scalar(&ctx, value);
 			if (ret)
 				goto event_fail;

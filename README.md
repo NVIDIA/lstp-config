@@ -6,7 +6,7 @@ configuration over **libusb** as **YAML**, using libyaml:
 | Tool | Protocol | Source | Notes |
 |------|----------|--------|-------|
 | `lstp_config_tool` | LSTP: **READ_CONFIG** / **WRITE_CONFIG** ([LSTP Specification 1.0 -- DEC_01_2026.pdf](LSTP%20Specification%201.0%20--%20DEC_01_2026.pdf)) | `src/lstp/` | Built by `make` and `make x86/arm/arm64` |
-| `obmf_config_tool` | OBMF-ICP 1.0.0 with [Errata 1 RC1](obmf-icp-1-0-0_Errata1_RC1.pdf): register-map access on Channel 0 plus per-channel config (GPIO, Serial, I2C Controller) | `src/obmf/` | Built by `make` and `make obmf-x86/arm/arm64` |
+| `obmf_config_tool` | OBMF-ICP 1.0.0 with [Errata 1 RC1](obmf-icp-1-0-0_Errata1_RC1.pdf): register-map access on Channel 0 plus per-channel config (GPIO, Serial, I2C Controller, MMIO) and MMIO window contents | `src/obmf/` | Built by `make` and `make obmf-x86/arm/arm64` |
 
 Both tools only touch sysfs to temporarily unbind the normal kernel driver (`lstp` or `obmf`) so
 libusb can claim the interface, then restore it on exit if it was bound at start.
@@ -68,8 +68,8 @@ make arm64  # build/lstp_config_tool_ARM_64 only
 
 ### OBMF-ICP tool
 
-`src/obmf/` builds a separate tool, `obmf_config_tool`, for OBMF-ICP devices (GPIO, Serial and
-I2C Controller channels). `make` builds it together with `lstp_config_tool`; to build only the OBMF tool for one architecture:
+`src/obmf/` builds a separate tool, `obmf_config_tool`, for OBMF-ICP devices (GPIO, Serial,
+I2C Controller and MMIO channels). `make` builds it together with `lstp_config_tool`; to build only the OBMF tool for one architecture:
 
 ```sh
 make obmf-x86    # build/obmf_config_tool_x86_64
@@ -150,8 +150,8 @@ sudo ./build/obmf_config_tool_x86_64 -u 1-1.1:1.2 -w write.yaml   # validate, wr
 Read path:
 
 1. Read the Channel 0 register map (device name, vendor and device ID, channel count, lock state)
-2. Read each channel's header and config; channel types other than GPIO, Serial and I2C Controller
-   are skipped with a warning
+2. Read each channel's header and config; channel types other than GPIO, Serial, I2C Controller
+   and MMIO are skipped with a warning
 3. Write YAML (`schema_version: 1`, `protocol: obmf-icp`)
 
 Write path:
@@ -181,6 +181,15 @@ or reset.
 
 Options: `-u`, `-r [FILE]`, `-w FILE`, `-y` (skip the commit confirmation), `-d`, `-h`; see
 `obmf_config_tool --help`. `-r` and `-w` are mutually exclusive.
+
+### MMIO channel
+
+A channel with `type: mmio` (channel type 0x01) is configured like the other channel types: the
+tool reads it, writes its name and `enabled` state, applies it, and can select it for the commit.
+Its configuration (Table 75) holds `max_mmio_read_size` and `max_mmio_write_size` (read-write, bytes
+per transaction) and the read-only `mmio_window_base_address` and `mmio_window_size`. The tool opens
+the channel and does not use it: it never reads or writes the MMIO window itself, so whatever
+programs the device through the channel does so independently of this tool.
 
 ## YAML (LSTP)
 
@@ -242,6 +251,9 @@ Example files in the repo:
   unselected to keep it changeable. `manuf_config_locked` (`MANUF_CONFIG_LOCKED`) is reported only once Channel 0 and **all** channels
   are locked, so it stays false after a partial commit
 - Locked devices still accept runtime configuration if they report `RUNTIME_CONFIG_SUPPORTED`
+- `type: mmio` channels take `config` (`max_mmio_read_size`, `max_mmio_write_size`, plus the
+  read-only `mmio_window_base_address` and `mmio_window_size`); the tool does not read or write the
+  window itself, see [MMIO channel](#mmio-channel)
 
 Example files in the repo:
 
@@ -251,4 +263,5 @@ Example files in the repo:
 | `board_configs/obmf/sample_gpio12_uart.yaml` | 1 GPIO channel (12 GPIOs) + 1 serial (UART) channel |
 | `board_configs/obmf/sample_gpio12_i2c.yaml` | 1 GPIO channel (12 GPIOs) + 1 I2C controller channel |
 | `board_configs/obmf/sample_gpio10_uart_i2c.yaml` | 1 GPIO channel (10 GPIOs) + 1 I2C controller + 1 serial (UART) channel |
+| `board_configs/obmf/sample_gpio12_mmio.yaml` | 1 GPIO channel (12 GPIOs) + 1 MMIO channel |
 | `board_configs/obmf/sample_obmf_all_channels.yaml` | Fully annotated reference for every field |

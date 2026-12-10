@@ -33,6 +33,10 @@ static void compare_config_blob(FILE *output, unsigned int channel_id, uint8_t c
 		if (channel_type == OBMF_CH_TYPE_I2C_CONTROLLER &&
 		    config_offset == offsetof(struct obmf_i2c_config_wire, options))
 			continue;
+		/* The MMIO window base and size are read-only. */
+		if (channel_type == OBMF_CH_TYPE_MMIO &&
+		    config_offset >= offsetof(struct obmf_mmio_config_wire, window_base_address))
+			continue;
 		if (expected_config[config_offset] == actual_config[config_offset])
 			continue;
 

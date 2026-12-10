@@ -292,6 +292,10 @@ int obmf_parse_channel_type(const char *s, uint8_t *out)
 		*out = OBMF_CH_TYPE_I2C_CONTROLLER;
 		return 0;
 	}
+	if (!strcmp(s, "mmio")) {
+		*out = OBMF_CH_TYPE_MMIO;
+		return 0;
+	}
 	if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
 		char *end;
 
@@ -316,8 +320,8 @@ bool obmf_channel_type_is_reserved(uint8_t wire_type)
 
 bool obmf_channel_type_supported(uint8_t wire_type)
 {
-	return wire_type == OBMF_CH_TYPE_GPIO || wire_type == OBMF_CH_TYPE_SERIAL ||
-	       wire_type == OBMF_CH_TYPE_I2C_CONTROLLER;
+	return wire_type == OBMF_CH_TYPE_MMIO || wire_type == OBMF_CH_TYPE_GPIO ||
+	       wire_type == OBMF_CH_TYPE_SERIAL || wire_type == OBMF_CH_TYPE_I2C_CONTROLLER;
 }
 
 /* Parse GPIO direction YAML token. */
@@ -573,6 +577,18 @@ int obmf_validate_i2c_config(const struct obmf_i2c_config_wire *cfg)
 	return 0;
 }
 
+/* Validate the MMIO wire blob before writing it. The window base and size are read-only. */
+
+int obmf_validate_mmio_config(const struct obmf_mmio_config_wire *cfg)
+{
+	if (!cfg)
+		return -EINVAL;
+	/* A transfer size of 0 is not usable. */
+	if (obmf_le16(cfg->max_read_size) == 0 || obmf_le16(cfg->max_write_size) == 0)
+		return -EINVAL;
+	return 0;
+}
+
 /*
  * Validate one GPIO entry before writing CONFIGURATION_DATA. The name is checked separately
  * with obmf_gpio_pin_name_valid(); GPIO_INDEX uniqueness is checked across entries by the caller.
@@ -680,6 +696,13 @@ static const struct field_desc i2c_fields[] = {
 
 };
 
+static const struct field_desc mmio_fields[] = {
+	FIELD("max_mmio_read_size", struct obmf_mmio_config_wire, max_read_size),
+	FIELD("max_mmio_write_size", struct obmf_mmio_config_wire, max_write_size),
+	FIELD("mmio_window_base_address", struct obmf_mmio_config_wire, window_base_address),
+	FIELD("mmio_window_size", struct obmf_mmio_config_wire, window_size),
+};
+
 static bool offset_in_field(size_t off, size_t field_off, size_t field_size)
 {
 	return off >= field_off && off < field_off + field_size;
@@ -767,6 +790,10 @@ void obmf_describe_config_offset(uint8_t ch_type, size_t off, char *buf, size_t 
 		break;
 	case OBMF_CH_TYPE_I2C_CONTROLLER:
 		if (!describe_in_table(buf, len, "", FIELDS(i2c_fields), cfg_off))
+			snprintf(buf, len, "config byte %zu", cfg_off);
+		break;
+	case OBMF_CH_TYPE_MMIO:
+		if (!describe_in_table(buf, len, "", FIELDS(mmio_fields), cfg_off))
 			snprintf(buf, len, "config byte %zu", cfg_off);
 		break;
 	default:
