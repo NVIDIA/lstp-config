@@ -2,7 +2,7 @@
 
 ## Project
 
-`lstp_config_tool` is a C11 CLI for reading and writing LSTP device configuration over libusb. `obmf_config_tool` is the equivalent for OBMF-ICP devices (GPIO, Serial and I2C Controller channels). Both produce statically linked x86_64, ARMv7 hard-float and ARM64 binaries.
+`lstp_config_tool` is a C11 CLI for reading and writing LSTP device configuration over libusb. `obmf_config_tool` is the equivalent for OBMF-ICP devices (GPIO, Serial, I2C Controller and MMIO channels). Both produce statically linked x86_64, ARMv7 hard-float and ARM64 binaries.
 
 ## Key files
 

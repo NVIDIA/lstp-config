@@ -43,6 +43,7 @@
 #define OBMF_GPIO_ENTRY_SIZE 50 /* Table 77 */
 #define OBMF_SERIAL_CFG_SIZE 7
 #define OBMF_I2C_CFG_SIZE 7 /* Table 79 */
+#define OBMF_MMIO_CFG_SIZE 12 /* Table 75 */
 
 #define OBMF_USB_TIMEOUT_MS 1000
 /* Max wait for one response; also the hard cap on drain_bulk_in() if IN never goes quiet. */
@@ -423,6 +424,14 @@ struct obmf_i2c_config_wire {
 	uint8_t arbitration_retries; /* 0x06 */
 } __attribute__((packed));
 
+/* MMIO channel configuration data (Table 75) */
+struct obmf_mmio_config_wire {
+	uint8_t max_read_size[2]; /* 0x00, rw, bytes */
+	uint8_t max_write_size[2]; /* 0x02, rw, bytes */
+	uint8_t window_base_address[4]; /* 0x04, read-only */
+	uint8_t window_size[4]; /* 0x08, read-only */
+} __attribute__((packed));
+
 /* OCP_OBMF_FUNCTIONAL descriptor (OBMF-ICP over USB spec 5.2, p10-11) */
 struct obmf_usb_func_desc {
 	uint8_t length; /* 0x0e */
@@ -445,6 +454,7 @@ _Static_assert(sizeof(struct obmf_mmio_short_read_req) == OBMF_MMIO_SHORT_READ_R
 	       "Short Read request");
 _Static_assert(sizeof(struct obmf_mmio_short_write_req) == OBMF_MMIO_SHORT_WRITE_REQ_SIZE,
 	       "Short Write request");
+_Static_assert(sizeof(struct obmf_mmio_config_wire) == OBMF_MMIO_CFG_SIZE, "MMIO config");
 
 _Static_assert(sizeof(struct obmf_ch0_regs_wire) == OBMF_CH0_REGS_SIZE, "Channel 0 regs");
 _Static_assert(sizeof(struct obmf_chcfg_hdr_wire) == OBMF_CHCFG_HDR_SIZE, "common header");
@@ -574,6 +584,11 @@ struct yparse_ctx {
 	bool i2c_have_scl_low_timeout;
 	bool i2c_have_sda_low_timeout;
 	bool i2c_have_arbitration_retries;
+	struct obmf_mmio_config_wire mmio;
+	bool mmio_have_max_read;
+	bool mmio_have_max_write;
+	bool mmio_have_base;
+	bool mmio_have_size;
 	struct obmf_serial_config_wire serial;
 	bool serial_have_baud_rate;
 	bool serial_have_data_bits;
@@ -724,6 +739,8 @@ int obmf_validate_serial_config(const struct obmf_serial_config_wire *cfg);
 int obmf_validate_i2c_config(const struct obmf_i2c_config_wire *cfg);
 int obmf_validate_gpio_entry(const struct obmf_gpio_entry_wire *cfg);
 bool obmf_gpio_pin_name_valid(const char *name, size_t len);
+
+int obmf_validate_mmio_config(const struct obmf_mmio_config_wire *cfg);
 
 unsigned int obmf_config_compare_written(const struct obmf_config *expected,
 					 const struct obmf_config *actual, FILE *output);

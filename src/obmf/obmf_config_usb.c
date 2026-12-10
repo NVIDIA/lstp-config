@@ -152,6 +152,12 @@ static int validate_channel_wire_config(uint8_t ch_type, const uint8_t *cfg, siz
 		return 0;
 	case OBMF_CH_TYPE_GPIO:
 		return validate_gpio_wire_config(cfg, cfg_len);
+	case OBMF_CH_TYPE_MMIO:
+		if (cfg_len != sizeof(struct obmf_mmio_config_wire))
+			return -EINVAL;
+		if (obmf_validate_mmio_config((const struct obmf_mmio_config_wire *)cfg))
+			return -EINVAL;
+		return 0;
 	default:
 		return -EINVAL;
 	}
@@ -173,6 +179,9 @@ static int read_config_expected_size(uint8_t ch_type, const uint8_t *cfg, size_t
 		if (cfg_len < sizeof(struct obmf_gpio_config_hdr_wire))
 			return -EIO;
 		*expected = OBMF_GPIO_CFG_SIZE(obmf_le16(cfg));
+		return 0;
+	case OBMF_CH_TYPE_MMIO:
+		*expected = sizeof(struct obmf_mmio_config_wire);
 		return 0;
 	default:
 		return -EINVAL;
@@ -376,6 +385,9 @@ static bool config_byte_writable(uint8_t ch_type, size_t off)
 	switch (ch_type) {
 	case OBMF_CH_TYPE_I2C_CONTROLLER:
 		return off != offsetof(struct obmf_i2c_config_wire, options);
+	case OBMF_CH_TYPE_MMIO:
+		/* The window base and size are read-only. */
+		return off < offsetof(struct obmf_mmio_config_wire, window_base_address);
 	case OBMF_CH_TYPE_GPIO: {
 		size_t entry_off;
 		/* The count is read-only, and so are the reserved bytes inside each entry. */

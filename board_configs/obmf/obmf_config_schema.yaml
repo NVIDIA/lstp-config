@@ -5,7 +5,7 @@
 # Not write-ready. Copy fields into a board-specific file (see sample_gpio12_uart.yaml,
 # sample_gpio12_i2c.yaml and sample_gpio10_uart_i2c.yaml) or run obmf_config_tool --read.
 # Fully annotated example: sample_obmf_all_channels.yaml
-# Targets OBMF-ICP 1.0.0 with Errata 1 RC1 (3 Dec register map). Only gpio, serial and i2c_controller are supported.
+# Targets OBMF-ICP 1.0.0 with Errata 1 RC1 (3 Dec register map). Only gpio, serial, i2c_controller and mmio are supported.
 #
 # The YAML describes the whole space the device reports: list every GPIO of a gpio channel
 # (set unused ones to direction: disabled) and every supported channel you want to control
@@ -31,7 +31,7 @@ device:
 
 channels:                        # keyed by channel number 1..255
   1:
-    type: gpio                   # required: gpio | serial | i2c_controller
+    type: gpio                   # required: gpio | serial | i2c_controller | mmio
     enabled: <bool>              # required
     name: <string>               # required, 1-16 bytes
     device_role: <producer|consumer|symmetric>   # read-only
@@ -79,4 +79,13 @@ channels:                        # keyed by channel number 1..255
       # stop_bits: <1|2>
       # parity: <none|odd|even|mark|space>
       # flow_control: <none|xon_xoff|rts_cts|dtr_dsr>
+  4:
+    type: mmio
+    enabled: <bool>
+    name: <string>
+    config:
+      max_mmio_read_size: <1..65535>       # required, read-write, bytes per read transaction
+      max_mmio_write_size: <1..65535>      # required, read-write, bytes per write transaction
+      mmio_window_base_address: <number>   # read-only, decimal or 0x hex
+      mmio_window_size: <uint32>           # read-only, bytes
 ...

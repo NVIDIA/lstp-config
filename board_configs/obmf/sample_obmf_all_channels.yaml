@@ -1,15 +1,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
-# Sample OBMF-ICP 1.0.0 (with Errata 1 RC1, 3 Dec register map) configuration for obmf_config_tool: 10 GPIOs, one I2C controller
-# and one serial (UART) channel. It also documents every field the tool accepts.
+# Sample OBMF-ICP 1.0.0 (with Errata 1 RC1, 3 Dec register map) configuration for obmf_config_tool: 10 GPIOs, one I2C controller,
+# one serial (UART) channel and one MMIO channel. It also documents every field the tool accepts.
 #
 #   obmf_config_tool -u <interface> -r [FILE]    read the device and write this format
 #   obmf_config_tool -u <interface> -w FILE      apply FILE to the device
 #
 # Only read-write fields are sent to the device. Fields marked "read-only" are reported by
 # the device: --read writes them and --write accepts but never sends them, so a dump can be
-# fed straight back in. Only gpio, serial and i2c_controller channels are supported; list
+# fed straight back in. Only gpio, serial, i2c_controller and mmio channels are supported; list
 # only the channels you want to configure.
 #
 # The device reports every channel and GPIO it can provide, so the YAML describes the whole
@@ -28,7 +28,7 @@ device:
   obmf_version: 1.0            # read-only, OBMF_VER (BCD major.minor)
   vendor_id: 0                 # read-only, PCI-SIG vendor ID, decimal (65535 = none)
   device_id: 0                 # read-only, vendor-assigned device ID, decimal
-  num_channels: 3              # read-only, data channels only (excludes channel 0)
+  num_channels: 4              # read-only, data channels only (excludes channel 0)
 
   # read-only, CONFIG_STATUS[MANUF_CONFIG_LOCK_SUPPORTED]. When false the device cannot
   # persist configuration and commit_lock is refused.
@@ -56,7 +56,7 @@ device:
 
 channels:
   1:
-    type: gpio                 # gpio | serial | i2c_controller
+    type: gpio                 # gpio | serial | i2c_controller | mmio
     enabled: true              # CHANNEL_CONTROL[CHANNEL_ENABLE] on apply; read from CHANNEL_STATUS[CHANNEL_ENABLED]
     name: GPIO_Channel         # CHANNEL_NAME (1-16 bytes)
     device_role: producer      # read-only: producer | consumer | symmetric
@@ -215,4 +215,16 @@ channels:
       stop_bits: 1             # 1-2
       parity: none             # none | odd | even | mark | space
       flow_control: none       # none | xon_xoff | rts_cts | dtr_dsr
+  4:
+    type: mmio                 # channel type 0x01
+    enabled: true
+    name: MMIO_Channel
+    device_role: producer      # read-only
+    configuration_locked: false # read-only
+    lock_request: false
+    config:
+      max_mmio_read_size: 64   # read-write, 1-65535: largest read per MMIO transaction
+      max_mmio_write_size: 64  # read-write, 1-65535: largest write per MMIO transaction
+      mmio_window_base_address: 0x10000000   # read-only, decimal or 0x hex
+      mmio_window_size: 4096   # read-only, bytes
 ...
